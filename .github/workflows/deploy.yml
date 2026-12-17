@@ -69,9 +69,16 @@ jobs:
           PASS: ${{ secrets.SFTP_PASS }}
           DIR: ${{ vars.SFTP_DIR }}
           PORT: ${{ vars.FTP_PORT || '21' }}
+          # Das FTPS-Zertifikat des Hosters lautet nicht auf den FTP-Hostnamen.
+          # Statt die Prüfung abzuschalten, wird nur dieses eine Zertifikat (SHA1-Fingerabdruck) akzeptiert.
+          # Erneuert der Hoster das Zertifikat, schlägt der Upload fehl: neuen Fingerabdruck aus dem Log
+          # als Variable FTP_CERT_FINGERPRINT eintragen.
+          CERT_FP: ${{ vars.FTP_CERT_FINGERPRINT || '47:46:C2:13:F5:6F:85:91:61:FD:52:9D:C5:A7:82:9F:0A:3D:DC:1A' }}
         run: |
           lftp -u "$USER,$PASS" -p "$PORT" "ftp://$HOST" -e "
             set ftp:ssl-allow yes;
+            set ftp:ssl-force yes;
+            set ssl:verify-certificate/$CERT_FP no;
             set ftp:passive-mode on;
             set net:max-retries 2;
             set net:timeout 30;
