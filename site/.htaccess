@@ -8,7 +8,11 @@ Options -Indexes
   </IfModule>
 </FilesMatch>
 
-# HTTPS erzwingen – einkommentieren, sobald das Zertifikat aktiv ist
-# RewriteEngine On
-# RewriteCond %{HTTPS} !=on
-# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+# Nur HTTPS: alle http-Aufrufe dauerhaft auf https umleiten.
+# Die zweite Bedingung verhindert eine Umleitungsschleife, falls der Hoster TLS an einem Proxy beendet.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
