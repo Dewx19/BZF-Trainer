@@ -14,4 +14,6 @@ return [
     'admin_pass' => 'change-me',
     // true = Session-Cookie nur über HTTPS (Produktion). Für lokale Tests über http auf false setzen.
     'https_only' => true,
+    // Zeitzone für Datumsangaben auf den Seiten (die Datenbank speichert UTC)
+    'timezone' => 'Europe/Berlin',
 ];

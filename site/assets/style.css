@@ -186,3 +186,11 @@ th{font-size:14px;color:var(--mute);font-weight:400}
 .hist-list li span{color:var(--mute)}
 .hist-list em{font-style:normal}
 .modes{display:grid;gap:12px}
+
+/* Admin-Notizen */
+tr.note-row td{border-bottom:2px solid var(--line);padding-top:0}
+.note-form{display:flex;flex-direction:column;gap:6px}
+.note-form label{font-size:14px}
+.note-form textarea{width:100%;font:inherit;font-size:15px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical;min-height:44px}
+.note-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+@media(max-width:860px){.stack tr.note-row td{padding-inline-start:0}.stack tr.note-row td::before{display:none}}

@@ -285,6 +285,38 @@ $a->get('admin.php'); $a->form('admin.php', ['action' => 'toggle', 'id' => $sid]
 ok($s4->get('api.php?a=init')['code'] === 401, 'nach Sperren und Entsperren ist die alte Sitzung ungültig');
 
 // ---------------------------------------------------------------------------
+section('Admin-Notizen');
+$NOTE = 'GEHEIM-NOTIZ Prüfung am 12.03., Flugschule Nord <b>x</b>';
+$a->get('admin.php');
+$r = $a->form('admin.php', ['action' => 'note', 'id' => $sid, 'note' => $NOTE]);
+ok(str_contains($r['body'], 'Notiz gespeichert'), 'Admin speichert Notiz');
+ok(str_contains($r['body'], htmlspecialchars($NOTE, ENT_QUOTES)) && !str_contains($r['body'], '<b>x</b>'), 'Notiz in der Benutzerübersicht sichtbar und HTML-geschützt');
+ok(str_contains($r['body'], 'von ' . $ADMIN), 'Notiz zeigt, wer sie zuletzt geändert hat');
+$sn = new Client($BASE);
+$sn->login('schueler', 'Schueler-Neu-2026');
+$seen = '';
+foreach (['app.php', 'account.php', 'api.php?a=init', 'api.php?a=progress', 'api.php?a=stats', 'api.php?a=exams', 'api.php?a=history&n=5'] as $u) $seen .= $sn->get($u)['body'];
+ok($sn->get('api.php?a=init')['code'] === 200 && !str_contains($seen, 'GEHEIM-NOTIZ'), 'Benutzer sieht die Notiz auf keiner Seite und in keiner API-Antwort');
+$sn->get('account.php');
+$r = $sn->form('admin.php', ['action' => 'note', 'id' => $sid, 'note' => 'selbst geändert']);
+ok($r['code'] === 403, 'Benutzer kann Notizen nicht ändern (403)');
+ok(str_contains($a->get('admin.php')['body'], 'GEHEIM-NOTIZ'), 'Notiz danach unverändert');
+$r = $a->form('admin.php', ['action' => 'note', 'id' => $sid, 'note' => str_repeat('x', 2001)]);
+ok(str_contains($r['body'], 'zu lang') && str_contains($r['body'], 'GEHEIM-NOTIZ'), 'zu lange Notiz abgelehnt, alte bleibt');
+$a->get('admin.php');
+$r = $a->form('admin.php', ['action' => 'note', 'id' => $sid, 'note' => '  ']);
+ok(str_contains($r['body'], 'Notiz gelöscht') && !str_contains($r['body'], 'GEHEIM-NOTIZ'), 'leere Notiz löscht sie');
+$a->get('admin.php'); $a->form('admin.php', ['action' => 'note', 'id' => $sid, 'note' => 'bleibt bis zum Löschen']);
+$a->get('admin.php');
+$a->form('admin.php', ['action' => 'create', 'username' => 'wegwerf', 'display_name' => '', 'role' => 'user']);
+preg_match_all('/<strong>([^<]+)<\/strong>.*?name="action" value="reset_pw">\s*<input type="hidden" name="id" value="(\d+)"/s', $a->get('admin.php')['body'], $mm, PREG_SET_ORDER);
+$wid = null; foreach ($mm as $row) if ($row[1] === 'wegwerf') $wid = $row[2];
+$a->get('admin.php'); $a->form('admin.php', ['action' => 'note', 'id' => $wid, 'note' => 'temp']);
+$a->get('admin.php'); $a->form('admin.php', ['action' => 'delete', 'id' => $wid]);
+ok((int)testdb()->query('SELECT COUNT(*) FROM user_notes n LEFT JOIN users u ON u.id = n.user_id WHERE u.id IS NULL')->fetchColumn() === 0
+   && (int)testdb()->query('SELECT COUNT(*) FROM user_notes')->fetchColumn() === 1, 'Benutzer löschen löscht seine Notiz mit');
+
+// ---------------------------------------------------------------------------
 section('Login-Sperre');
 $x = new Client($BASE);
 for ($k = 0; $k < 5; $k++) $x->login('schueler', 'falsch' . $k);

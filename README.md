@@ -7,6 +7,7 @@ Erstellt von **Patrick Brandt**. Live: https://gabriel19.de/BZF-Trainer/
 ## Funktionen
 
 - **Login** mit Benutzerverwaltung (kein offenes Registrieren – Konten legt ein Administrator an, Startpasswort muss beim ersten Login geändert werden)
+- **Admin-Notizen** je Benutzer (bis 2.000 Zeichen) in der Benutzerübersicht, mit letzter Änderung und Autor – für den Benutzer selbst nie sichtbar
 - **Üben** in sechs Modi:
   - **Lernplan** (Standard, Spaced Repetition): fällige Wiederholungen, gewichtet nach Stufe; neue Fragen mischen sich ein (im Mittel jede vierte), auch wenn viele Fragen fällig sind
   - **Adaptiv**: alle Fragen möglich, Gewicht 6 − Stufe (Stufe 0 sechsmal so oft wie Stufe 5)
@@ -49,7 +50,7 @@ site/                     ← wird auf den Webspace hochgeladen (= Document Root
     migrations/           SQL-Migrationen (001_…, 002_…)
     data/questions.json   Fragenkatalog 2024
 tests/
-  run.php                 Funktionstests gegen die API (77 Prüfungen)
+  run.php                 Funktionstests gegen die API (101 Prüfungen)
   browser_test.py         Browser-Tests mit Playwright (Offline, mehrere Tabs, Neuladen, Prüfung, Durchlauf)
   select_test.js          Tests der Fragenauswahl mit Node (Verteilung, Wiederholungsschutz, Lernplan, Durchlauf)
   upgrade_test.sh         Upgrade einer Datenbank aus Version 1.0, abgebrochene Migration
@@ -79,10 +80,11 @@ tests/
 | `progress` | Lernstand je Benutzer und Frage: Stufe 0–5, zuletzt falsch, Zähler, letzte Wiederholung, nächste Fälligkeit (`due_at`) |
 | `answers` | jede Antwort mit Modus (Üben/Karteikarte/Prüfung), eindeutiger `event_id`, Lernstand-Version und ob sie in den Lernstand eingeflossen ist (`applied`) |
 | `exams` | Prüfungen mit `client_id` (keine Doppelabgabe), Art (Simulation/frei), Dauer, bestanden |
+| `user_notes` | Admin-Notiz je Benutzer, letzte Änderung und Autor; eigene Tabelle, nur `admin.php` greift darauf zu; wird mit dem Benutzer gelöscht |
 | `login_attempts` | Login-Versuche für die Sperre, werden nach 90 Tagen gelöscht |
 | `schema_migrations` | bereits angewendete Migrationen |
 
-Neue Migrationen als `site/includes/migrations/005_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet. Bricht eine Migration mittendrin ab, geht der nächste Lauf trotzdem durch: Schritte, deren Tabelle, Spalte oder Index schon existiert, werden übersprungen. Jede Migration sollte daher aus einzelnen `CREATE TABLE IF NOT EXISTS`/`ALTER TABLE … ADD …`-Schritten bestehen.
+Neue Migrationen als `site/includes/migrations/006_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet. Bricht eine Migration mittendrin ab, geht der nächste Lauf trotzdem durch: Schritte, deren Tabelle, Spalte oder Index schon existiert, werden übersprungen. Jede Migration sollte daher aus einzelnen `CREATE TABLE IF NOT EXISTS`/`ALTER TABLE … ADD …`-Schritten bestehen.
 
 ## Tests
 
@@ -149,7 +151,7 @@ Workflow `Test und Deploy`:
 
 ## Datenschutz
 
-Gespeichert werden Benutzername, Anzeigename, Passwort-Hash, Lernhistorie, Prüfungsergebnisse sowie IP-Adressen bei Login-Versuchen (90 Tage). Externe Dienste werden nicht eingebunden. Wird die App anderen Personen zur Verfügung gestellt, sind eine Datenschutzerklärung und ein Löschkonzept nötig (Benutzer löschen entfernt alle zugehörigen Daten).
+Gespeichert werden Benutzername, Anzeigename, Passwort-Hash, Lernhistorie, Prüfungsergebnisse, Admin-Notizen zum Benutzer sowie IP-Adressen bei Login-Versuchen (90 Tage). Externe Dienste werden nicht eingebunden. Wird die App anderen Personen zur Verfügung gestellt, sind eine Datenschutzerklärung und ein Löschkonzept nötig (Benutzer löschen entfernt alle zugehörigen Daten).
 
 ## Hinweis
 

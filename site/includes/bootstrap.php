@@ -10,7 +10,9 @@ if (!is_file($cfgFile)) {
     exit('Konfiguration fehlt (includes/config.php). Bitte über GitHub Actions deployen oder config.example.php kopieren.');
 }
 $CFG = require $cfgFile;
-$CFG += ['https_only' => true, 'db_port' => 3306];
+$CFG += ['https_only' => true, 'db_port' => 3306, 'timezone' => 'Europe/Berlin'];
+// Datenbank speichert UTC; Datumsangaben auf den Seiten (date()) in deutscher Zeit
+date_default_timezone_set($CFG['timezone']);
 
 const SESSION_IDLE_SECONDS     = 60 * 60;       // 60 Minuten ohne Aktivität
 const SESSION_ABSOLUTE_SECONDS = 24 * 60 * 60;  // spätestens nach 24 Stunden neu anmelden
@@ -218,7 +220,7 @@ function page_head(string $title, ?array $user = null): void
     echo '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
        . '<meta name="viewport" content="width=device-width,initial-scale=1">'
        . '<title>' . h($title) . '</title>'
-       . '<link rel="stylesheet" href="assets/style.css?v=3">'
+       . '<link rel="stylesheet" href="assets/style.css?v=4">'
        . '</head><body>'
        . '<header class="top"><div class="wrap topin"><a class="brand" href="app.php">BZF Prüfungstrainer</a>' . $nav . '</div></header>';
 }

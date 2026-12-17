@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5 – 17.12.2026
+
+### Neu
+- **Admin-Notizen** zu jedem Benutzer in der Benutzerübersicht (bis 2.000 Zeichen, mit Zeitpunkt und Autor der letzten Änderung; leere Notiz löscht sie). Eigene Tabelle `user_notes` (Migration 005), nur `admin.php` liest sie – nicht in Konto, Trainer oder API. Wird mit dem Benutzer gelöscht.
+- 9 Tests: Sichtbarkeit nur für Admins, kein Zugriff für Benutzer (weder lesend noch schreibend), HTML-Schutz, Längengrenze, Löschen
+
+### Behoben
+- Zeitangaben in Benutzerverwaltung und Konto wurden in UTC statt deutscher Zeit angezeigt (neue Einstellung `timezone`, Standard Europe/Berlin)
+- Trennlinie unter der Spalte „Aktionen“ in der Benutzertabelle
+
+
 ## 1.4 – 17.12.2026
 
 NEW-13 – Zu restriktive Fragenauswahl im Lernmodus.

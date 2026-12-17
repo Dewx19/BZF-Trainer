@@ -3,6 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/includes/bootstrap.php';
 
 $me = require_admin();
+const NOTE_MAX = 2000;
 $pdo = db();
 $msg = ''; $err = ''; $tempPw = null;
 
@@ -53,6 +54,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Rolle und Session-Version atomar: neue Rechte gelten erst nach erneutem Login
         $pdo->prepare("UPDATE users SET role = IF(role = 'admin', 'user', 'admin'), session_version = session_version + 1 WHERE id = ?")->execute([$id]);
         $msg = 'Rolle geändert, der Benutzer muss sich neu anmelden.';
+    } elseif ($action === 'note' && $id > 0) {
+        // Admin-Notiz: nur hier sichtbar, nie für den Benutzer selbst. Leere Notiz = löschen.
+        $note = trim(str_replace("\r\n", "\n", (string)($_POST['note'] ?? '')));
+        if (mb_strlen($note) > NOTE_MAX) {
+            $err = 'Die Notiz ist zu lang (höchstens ' . NOTE_MAX . ' Zeichen).';
+        } elseif ($note === '') {
+            $pdo->prepare('DELETE FROM user_notes WHERE user_id = ?')->execute([$id]);
+            $msg = 'Notiz gelöscht.';
+        } else {
+            $pdo->prepare('INSERT INTO user_notes (user_id, note, updated_by) VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE note = VALUES(note), updated_by = VALUES(updated_by), updated_at = UTC_TIMESTAMP()')
+                ->execute([$id, $note, $me['id']]);
+            $msg = 'Notiz gespeichert.';
+        }
     } elseif ($action === 'delete' && $id > 0) {
         $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
         $msg = 'Benutzer gelöscht.';
@@ -67,8 +82,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $users = $pdo->query("SELECT u.id, u.username, u.display_name, u.role, u.active, u.must_change_password,
         u.created_at, u.last_login_at,
         (SELECT COUNT(*) FROM progress p WHERE p.user_id = u.id AND p.box >= 3) AS sure,
-        (SELECT COUNT(*) FROM exams e WHERE e.user_id = u.id) AS exams
-    FROM users u ORDER BY u.username")->fetchAll();
+        (SELECT COUNT(*) FROM exams e WHERE e.user_id = u.id) AS exams,
+        n.note, n.updated_at AS note_at, a.username AS note_by
+    FROM users u
+    LEFT JOIN user_notes n ON n.user_id = u.id
+    LEFT JOIN users a ON a.id = n.updated_by
+    ORDER BY u.username")->fetchAll();
 
 $fmt = fn(?string $d) => $d ? date('d.m.Y H:i', strtotime($d . ' UTC')) : '–';
 
@@ -100,14 +119,14 @@ page_head('Benutzer – BZF Prüfungstrainer', $me);
       <thead><tr><th>Benutzer</th><th>Rolle</th><th>Status</th><th>Sicher</th><th>Prüfungen</th><th>Letzter Login</th><th>Aktionen</th></tr></thead>
       <tbody>
       <?php foreach ($users as $u): $self = (int)$u['id'] === (int)$me['id']; ?>
-        <tr>
+        <tr id="u<?= (int)$u['id'] ?>">
           <td><strong><?= h($u['username']) ?></strong><?= $u['display_name'] ? '<br><span class="muted">' . h($u['display_name']) . '</span>' : '' ?></td>
           <td><?= $u['role'] === 'admin' ? 'Administrator' : 'Benutzer' ?></td>
           <td><?= (int)$u['active'] ? ((int)$u['must_change_password'] ? 'Startpasswort' : 'aktiv') : '<span class="bad">gesperrt</span>' ?></td>
           <td><?= (int)$u['sure'] ?> / 261</td>
           <td><?= (int)$u['exams'] ?></td>
           <td><?= h($fmt($u['last_login_at'])) ?></td>
-          <td class="acts">
+          <td><div class="acts">
             <?php foreach ([['reset_pw', 'Passwort zurücksetzen', false]] + ($self ? [] : [1 => ['toggle', (int)$u['active'] ? 'Sperren' : 'Entsperren', false], 2 => ['role', $u['role'] === 'admin' ? 'Zum Benutzer' : 'Zum Admin', false], 3 => ['delete', 'Löschen', true]]) as [$act, $label, $danger]): ?>
               <form method="post"<?= $danger || $act === 'reset_pw' ? ' data-confirm="1"' : '' ?>>
                 <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
@@ -116,6 +135,21 @@ page_head('Benutzer – BZF Prüfungstrainer', $me);
                 <button class="mini<?= $danger ? ' danger' : '' ?>" type="submit"><?= h($label) ?></button>
               </form>
             <?php endforeach; ?>
+          </div></td>
+        </tr>
+        <tr class="note-row">
+          <td colspan="7" data-l="Notiz">
+            <form method="post" action="admin.php#u<?= (int)$u['id'] ?>" class="note-form">
+              <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
+              <input type="hidden" name="action" value="note">
+              <input type="hidden" name="id" value="<?= (int)$u['id'] ?>">
+              <label for="note<?= (int)$u['id'] ?>">Notiz zu <?= h($u['username']) ?> <span class="muted">· nur für Admins sichtbar</span></label>
+              <textarea id="note<?= (int)$u['id'] ?>" name="note" rows="2" maxlength="<?= NOTE_MAX ?>" placeholder="z. B. Flugschule, Prüfungstermin, Absprachen"><?= h($u['note']) ?></textarea>
+              <div class="note-foot">
+                <span class="muted small"><?= $u['note'] !== null ? 'Zuletzt geändert ' . h($fmt($u['note_at'])) . ($u['note_by'] ? ' von ' . h($u['note_by']) : '') : 'Noch keine Notiz' ?></span>
+                <button class="mini" type="submit">Notiz speichern</button>
+              </div>
+            </form>
           </td>
         </tr>
       <?php endforeach; ?>
