@@ -37,11 +37,28 @@ try {
         $v = basename($f, '.sql');
         if (in_array($v, $done, true)) continue;
         $sql = preg_replace('/^\s*--.*$/m', '', (string)file_get_contents($f));
+        // DDL wird in MySQL/MariaDB sofort festgeschrieben (impliziter Commit). Bricht eine Migration
+        // mittendrin ab, sind frühere Schritte schon angewendet. Damit ein erneuter Lauf trotzdem durchgeht,
+        // gelten "existiert bereits"/"existiert nicht" als erledigter Schritt.
+        $skippable = [
+            1050, // Tabelle existiert bereits
+            1060, // Spalte existiert bereits
+            1061, // Index existiert bereits
+            1091, // zu löschende Spalte/Index existiert nicht
+            1826, // Fremdschlüssel existiert bereits
+        ];
+        $skipped = 0;
         foreach (preg_split('/;\s*(\r?\n|$)/', $sql) as $stmt) {
-            if (trim($stmt) !== '') $pdo->exec($stmt);
+            if (trim($stmt) === '') continue;
+            try {
+                $pdo->exec($stmt);
+            } catch (PDOException $e) {
+                if (!in_array((int)($e->errorInfo[1] ?? 0), $skippable, true)) throw $e;
+                $skipped++;
+            }
         }
         $pdo->prepare('INSERT INTO schema_migrations (version) VALUES (?)')->execute([$v]);
-        $log[] = "Migration $v angewendet";
+        $log[] = "Migration $v angewendet" . ($skipped ? " ($skipped Schritte waren bereits vorhanden)" : '');
     }
 
     // Themenbereiche und Fragen (Upsert, damit Katalogkorrekturen übernommen werden)
@@ -74,7 +91,9 @@ try {
     // Login-Protokoll nach 90 Tagen aufräumen
     $pdo->exec('DELETE FROM login_attempts WHERE attempted_at < UTC_TIMESTAMP() - INTERVAL 90 DAY');
 
-    echo json_encode(['ok' => true, 'log' => $log], JSON_UNESCAPED_UNICODE);
+    // Versionen der Produktivumgebung, damit die CI-Testmatrix dazu passt
+    $env = ['php' => PHP_VERSION, 'db' => (string)$pdo->query('SELECT VERSION()')->fetchColumn()];
+    echo json_encode(['ok' => true, 'log' => $log, 'env' => $env], JSON_UNESCAPED_UNICODE);
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();
     http_response_code(500);

@@ -15,9 +15,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $ip = client_ip();
     $pdo = db();
 
-    // Versuche je Benutzername nacheinander abarbeiten, damit parallele Anfragen die Sperre nicht umgehen
-    $lock = 'bzf_login_' . md5(mb_strtolower($username));
-    $pdo->prepare('SELECT GET_LOCK(?, 10)')->execute([$lock]);
+    // Versuche je IP und je Benutzername nacheinander abarbeiten, damit parallele Anfragen die Sperren
+    // nicht umgehen. Feste Reihenfolge (erst IP, dann Benutzer) vermeidet gegenseitiges Blockieren.
+    $locks = ['bzf_login_ip_' . md5($ip), 'bzf_login_u_' . md5(mb_strtolower($username))];
+    $held = [];
+    $getLock = $pdo->prepare('SELECT GET_LOCK(?, 10)');
+    foreach ($locks as $l) {
+        $getLock->execute([$l]);
+        if ((int)$getLock->fetchColumn() !== 1) break; // Timeout oder Fehler
+        $held[] = $l;
+    }
+    $releaseLocks = function () use ($pdo, &$held) {
+        foreach (array_reverse($held) as $l) $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$l]);
+        $held = [];
+    };
+
+    if (count($held) !== count($locks)) {
+        $releaseLocks();
+        $error = 'Gerade laufen sehr viele Anmeldeversuche. Bitte in einem Moment erneut versuchen.';
+    } else {
 
     // Sperren in 15 Minuten:
     //  - 5 Fehlversuche für diesen Benutzer von dieser IP (Fremde können dich so nicht aussperren)
@@ -30,7 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $c = $st->fetch();
 
     if ((int)$c['by_user_ip'] >= 5 || (int)$c['by_user'] >= 50 || (int)$c['by_ip'] >= 20) {
-        $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lock]);
+        $releaseLocks();
         $error = 'Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.';
     } else {
         $st = $pdo->prepare('SELECT id, password_hash, active, session_version FROM users WHERE username = ?');
@@ -43,7 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->prepare('INSERT INTO login_attempts (username, ip, success) VALUES (?,?,?)')
             ->execute([$username, $ip, $ok ? 1 : 0]);
         if (!$ok) usleep(random_int(400000, 900000)); // bremst automatisiertes Durchprobieren
-        $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lock]);
+        $releaseLocks();
 
         if ($ok) {
             if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
@@ -57,6 +73,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $error = 'Benutzername oder Passwort falsch.';
     }
+    } // Ende: Locks erhalten
 }
 
 page_head('Anmelden – BZF Prüfungstrainer');

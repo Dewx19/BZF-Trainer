@@ -12,32 +12,52 @@ $pdo = db();
 $a = (string)($_GET['a'] ?? '');
 
 const UUID_RE = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
-const OFFICIAL_COUNT = 100;   // Prüfungssimulation: 100 Fragen
-const OFFICIAL_PASS  = 75;    // bestanden ab 75 richtigen Antworten
+const OFFICIAL_COUNT = 100;    // Prüfungssimulation: 100 Fragen
+const OFFICIAL_PASS  = 75;     // bestanden ab 75 richtigen Antworten
 const OFFICIAL_SECONDS = 3600; // 60 Minuten
 
-function progress_row(PDO $pdo, int $uid, int $n): array
+/** Aktuelle Lernstand-Version des Benutzers (wird beim Zurücksetzen erhöht). */
+function progress_version(PDO $pdo, int $uid): int
 {
-    $st = $pdo->prepare('SELECT box, last_wrong, seen_count FROM progress WHERE user_id = ? AND question_id = ?');
-    $st->execute([$uid, $n]);
-    $r = $st->fetch() ?: ['box' => 0, 'last_wrong' => 0, 'seen_count' => 0];
-    return ['b' => (int)$r['box'], 'w' => (bool)$r['last_wrong'], 'c' => (int)$r['seen_count']];
+    $st = $pdo->prepare('SELECT progress_version FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    return (int)$st->fetchColumn();
+}
+
+function progress_rows(PDO $pdo, int $uid, ?array $only = null): array
+{
+    if ($only === []) return [];
+    $sql = 'SELECT question_id, box, last_wrong, seen_count FROM progress WHERE user_id = ?';
+    $args = [$uid];
+    if ($only !== null) {
+        $sql .= ' AND question_id IN (' . implode(',', array_fill(0, count($only), '?')) . ')';
+        $args = array_merge($args, array_values($only));
+    }
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    $out = [];
+    foreach ($st as $r) $out[$r['question_id']] = ['b' => (int)$r['box'], 'w' => (bool)$r['last_wrong'], 'c' => (int)$r['seen_count']];
+    // Fragen ohne Eintrag (z. B. nach Reset) ausdrücklich als "neu" melden, damit der Browser alte Werte verwirft
+    if ($only !== null) foreach ($only as $n) $out[$n] ??= ['b' => 0, 'w' => false, 'c' => 0];
+    return $out;
 }
 
 /**
- * Speichert eine Antwort und aktualisiert den Lernstand.
+ * Speichert eine Antwort. Den Lernstand ändert sie nur, wenn $apply gesetzt ist
+ * (nicht bei Antworten aus der Zeit vor einem Lernstand-Reset).
  * Liefert false, wenn die Event-ID schon gespeichert war (wiederholte Übertragung) – dann ändert sich nichts.
  */
-function record(PDO $pdo, int $uid, int $n, ?string $chosen, string $mode, ?int $examId, ?string $eventId): bool
+function record(PDO $pdo, int $uid, int $n, ?string $chosen, string $mode, ?int $examId, ?string $eventId, int $pv, bool $apply): bool
 {
     $ok = $chosen === 'A' ? 1 : 0;
     try {
-        $pdo->prepare('INSERT INTO answers (event_id, user_id, question_id, chosen, correct, mode, exam_id) VALUES (?,?,?,?,?,?,?)')
-            ->execute([$eventId, $uid, $n, $chosen, $ok, $mode, $examId]);
+        $pdo->prepare('INSERT INTO answers (event_id, user_id, question_id, chosen, correct, mode, exam_id, progress_version, applied) VALUES (?,?,?,?,?,?,?,?,?)')
+            ->execute([$eventId, $uid, $n, $chosen, $ok, $mode, $examId, $pv, $apply ? 1 : 0]);
     } catch (PDOException $e) {
         if ($e->getCode() === '23000' && $eventId !== null) return false; // Duplikat
         throw $e;
     }
+    if (!$apply) return true;
     $pdo->prepare('INSERT INTO progress (user_id, question_id, box, last_wrong, seen_count, correct_count, wrong_count)
         VALUES (?, ?, ?, ?, 1, ?, ?)
         ON DUPLICATE KEY UPDATE box = IF(?, LEAST(box + 1, 5), 0), last_wrong = ?,
@@ -51,13 +71,15 @@ function question_ids(PDO $pdo): array
     return array_flip(array_map('intval', $pdo->query('SELECT id FROM questions')->fetchAll(PDO::FETCH_COLUMN)));
 }
 
+/** Version aus dem Browser: fehlt sie (Antworten aus v1.1), gilt die aktuelle. */
+function client_pv($v, int $current): int
+{
+    return is_int($v) && $v > 0 ? $v : $current;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     if ($a === 'init') {
         $qs = $pdo->query('SELECT id, topic_id, text, answer_a, answer_b, answer_c, answer_d FROM questions ORDER BY id')->fetchAll();
-        $st = $pdo->prepare('SELECT question_id, box, last_wrong, seen_count FROM progress WHERE user_id = ?');
-        $st->execute([$uid]);
-        $prog = [];
-        foreach ($st as $r) $prog[$r['question_id']] = ['b' => (int)$r['box'], 'w' => (bool)$r['last_wrong'], 'c' => (int)$r['seen_count']];
         $topics = [];
         foreach (TOPICS as $id => [$name, $from, $to]) $topics[] = ['id' => $id, 'name' => $name, 'from' => $from, 'to' => $to];
         json_out([
@@ -65,10 +87,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'questions' => array_map(fn($q) => ['n' => (int)$q['id'], 't' => (int)$q['topic_id'], 'q' => $q['text'],
                 'a' => [$q['answer_a'], $q['answer_b'], $q['answer_c'], $q['answer_d']]], $qs),
             'topics'    => $topics,
-            'progress'  => (object)$prog,
+            'progress'  => (object)progress_rows($pdo, $uid),
+            'pv'        => progress_version($pdo, $uid),
             'official'  => ['count' => OFFICIAL_COUNT, 'pass' => OFFICIAL_PASS, 'seconds' => OFFICIAL_SECONDS],
             'csrf'      => csrf_token(),
         ]);
+    }
+    // Aktueller Lernstand (und frischer CSRF-Token), z. B. nach doppelter Prüfungsabgabe oder abgelaufenem Token
+    if ($a === 'progress') {
+        json_out(['progress' => (object)progress_rows($pdo, $uid), 'pv' => progress_version($pdo, $uid), 'csrf' => csrf_token()]);
     }
     if ($a === 'exams') {
         $st = $pdo->prepare('SELECT id, kind, total, correct, passed, duration_s, finished_at FROM exams WHERE user_id = ? ORDER BY finished_at DESC, id DESC LIMIT 20');
@@ -83,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') json_out(['error' => 'method'], 405);
-csrf_check($_SERVER['HTTP_X_CSRF'] ?? null);
+if (!csrf_valid($_SERVER['HTTP_X_CSRF'] ?? null)) json_out(['error' => 'csrf'], 403);
 $raw = (string)file_get_contents('php://input', false, null, 0, 200000);
 $in = json_decode($raw, true);
 if (!is_array($in)) json_out(['error' => 'input'], 400);
@@ -91,27 +118,30 @@ if (!is_array($in)) json_out(['error' => 'input'], 400);
 $letter = fn($c) => is_string($c) && in_array($c, ['A', 'B', 'C', 'D'], true) ? $c : null;
 
 try {
-    // Mehrere Antworten aus der Warteschlange des Browsers (Üben, Karteikarten)
+    // Antworten aus der Warteschlange des Browsers (Üben, Karteikarten).
+    // Jede Antwort wird einzeln geprüft: Ungültige werden als "rejected" gemeldet und blockieren die übrigen nicht.
     if ($a === 'answers') {
         $items = $in['items'] ?? null;
         if (!is_array($items) || !$items || count($items) > 100) json_out(['error' => 'input'], 400);
         $ids = question_ids($pdo);
-        foreach ($items as $it) {
-            if (!is_array($it) || !is_int($it['n'] ?? null) || !isset($ids[$it['n']])
-                || !in_array($it['mode'] ?? '', ['practice', 'cards'], true)
-                || $letter($it['chosen'] ?? null) === null
-                || !is_string($it['id'] ?? null) || !preg_match(UUID_RE, $it['id'])) json_out(['error' => 'input'], 400);
-        }
+        $pvNow = progress_version($pdo, $uid);
+        $saved = []; $rejected = []; $stale = 0; $touched = [];
         $pdo->beginTransaction();
-        $saved = [];
         foreach ($items as $it) {
-            record($pdo, $uid, $it['n'], $it['chosen'], $it['mode'], null, $it['id']);
-            $saved[] = $it['id']; // auch Duplikate gelten als gespeichert
+            $eid = is_array($it) && is_string($it['id'] ?? null) && preg_match(UUID_RE, $it['id']) ? $it['id'] : null;
+            $valid = $eid && is_int($it['n'] ?? null) && isset($ids[$it['n']])
+                && in_array($it['mode'] ?? '', ['practice', 'cards'], true) && $letter($it['chosen'] ?? null) !== null;
+            if (!$valid) { if ($eid) $rejected[] = $eid; continue; }
+            $pv = client_pv($it['pv'] ?? null, $pvNow);
+            $apply = $pv === $pvNow;
+            if (!$apply) $stale++;
+            record($pdo, $uid, $it['n'], $it['chosen'], $it['mode'], null, $eid, $pv, $apply);
+            $saved[] = $eid; // auch Duplikate gelten als gespeichert
+            $touched[$it['n']] = $it['n'];
         }
         $pdo->commit();
-        $prog = [];
-        foreach (array_unique(array_column($items, 'n')) as $n) $prog[$n] = progress_row($pdo, $uid, $n);
-        json_out(['ok' => true, 'saved' => $saved, 'progress' => (object)$prog]);
+        json_out(['ok' => true, 'saved' => $saved, 'rejected' => $rejected, 'stale' => $stale, 'pv' => $pvNow,
+                  'progress' => (object)progress_rows($pdo, $uid, array_values($touched))]);
     }
 
     if ($a === 'exam') {
@@ -120,12 +150,17 @@ try {
         $kind = ($in['kind'] ?? '') === 'official' ? 'official' : 'custom';
         if (!is_string($clientId) || !preg_match(UUID_RE, $clientId)) json_out(['error' => 'input'], 400);
 
-        // Bereits abgegeben (z. B. Antwort ging verloren, Browser sendet erneut)? Dann gespeichertes Ergebnis zurückgeben.
+        // Bereits abgegeben (z. B. Antwort ging verloren, Browser sendet erneut)? Dann gespeichertes Ergebnis
+        // und den aktuellen Lernstand der betroffenen Fragen zurückgeben.
         $st = $pdo->prepare('SELECT id, total, correct, passed FROM exams WHERE user_id = ? AND client_id = ?');
         $st->execute([$uid, $clientId]);
         if ($ex = $st->fetch()) {
+            $q = $pdo->prepare('SELECT question_id FROM answers WHERE exam_id = ?');
+            $q->execute([$ex['id']]);
+            $ns = array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
             json_out(['ok' => true, 'duplicate' => true, 'total' => (int)$ex['total'], 'correct' => (int)$ex['correct'],
-                'passed' => $ex['passed'] === null ? null : (bool)$ex['passed'], 'progress' => new stdClass()]);
+                'passed' => $ex['passed'] === null ? null : (bool)$ex['passed'],
+                'progress' => (object)progress_rows($pdo, $uid, $ns), 'pv' => progress_version($pdo, $uid)]);
         }
 
         $ids = question_ids($pdo);
@@ -136,11 +171,13 @@ try {
             $n = $it['n'] ?? null;
             if (!is_int($n) || !isset($ids[$n]) || isset($seen[$n])) json_out(['error' => 'input'], 400);
             if (($it['chosen'] ?? null) !== null && $letter($it['chosen']) === null) json_out(['error' => 'input'], 400);
-            $seen[$n] = true;
+            $seen[$n] = $n;
         }
         $started = is_int($in['started'] ?? null) ? intdiv($in['started'], 1000) : null;
         if ($started !== null && ($started > time() + 60 || $started < time() - 7 * 86400)) $started = null;
         $duration = $started !== null ? max(0, time() - $started) : null;
+        $pvNow = progress_version($pdo, $uid);
+        $pv = client_pv($in['pv'] ?? null, $pvNow);
 
         // Unbeantwortete Fragen zählen als falsch
         $correct = count(array_filter($items, fn($it) => ($it['chosen'] ?? null) === 'A'));
@@ -151,18 +188,12 @@ try {
             ->execute([$uid, $clientId, $kind, count($items), $correct,
                 $started !== null ? gmdate('Y-m-d H:i:s', $started) : null, $duration, $passed]);
         $examId = (int)$pdo->lastInsertId();
-        foreach ($items as $it) record($pdo, $uid, $it['n'], $letter($it['chosen'] ?? null), 'exam', $examId, null);
+        foreach ($items as $it) record($pdo, $uid, $it['n'], $letter($it['chosen'] ?? null), 'exam', $examId, null, $pv, $pv === $pvNow);
         $pdo->commit();
 
-        $prog = [];
-        foreach (array_keys($seen) as $n) $prog[$n] = progress_row($pdo, $uid, $n);
         json_out(['ok' => true, 'total' => count($items), 'correct' => $correct,
-            'passed' => $passed === null ? null : (bool)$passed, 'progress' => (object)$prog]);
-    }
-
-    if ($a === 'reset') {
-        $pdo->prepare('DELETE FROM progress WHERE user_id = ?')->execute([$uid]);
-        json_out(['ok' => true]);
+            'passed' => $passed === null ? null : (bool)$passed, 'stale' => $pv !== $pvNow,
+            'progress' => (object)progress_rows($pdo, $uid, array_values($seen)), 'pv' => $pvNow]);
     }
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();

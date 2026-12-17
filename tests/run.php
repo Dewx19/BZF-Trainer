@@ -111,7 +111,8 @@ ok($i['code'] === 200 && count($i['json']['questions'] ?? []) === 261, 'API lief
 
 // ---------------------------------------------------------------------------
 section('CSRF');
-ok($a->api('answers', ['items' => []], 'falsch')['code'] === 403, 'API-POST mit falschem Token → 403');
+$r = $a->api('answers', ['items' => []], 'falsch');
+ok($r['code'] === 403 && ($r['json']['error'] ?? '') === 'csrf', 'API-POST mit falschem Token → 403 mit Fehlercode „csrf“ (JSON)');
 ok($a->req('POST', 'api.php?a=answers', '{}', ['Content-Type: application/json'])['code'] === 403, 'API-POST ohne Token → 403');
 $a->get('account.php'); $tok = $a->csrf; $a->csrf = 'falsch';
 ok($a->form('account.php', ['action' => 'logout_others'])['code'] === 403, 'Formular mit falschem Token → 403');
@@ -131,10 +132,18 @@ $r = $a->api('answers', ['items' => [
 ok(($r['json']['progress']['5']['b'] ?? null) === 3, 'drei verschiedene richtige Antworten → Stufe 3 (sicher)');
 $r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'C', 'mode' => 'practice']]]);
 ok(($r['json']['progress']['5']['b'] ?? null) === 0 && ($r['json']['progress']['5']['w'] ?? null) === true, 'falsche Antwort → zurück auf Stufe 0, als falsch markiert');
-ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 999, 'chosen' => 'A', 'mode' => 'practice']]])['code'] === 400, 'unbekannte Fragennummer → 400');
-ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'E', 'mode' => 'practice']]])['code'] === 400, 'ungültige Antwort → 400');
-ok($a->api('answers', ['items' => [['id' => 'keine-uuid', 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]])['code'] === 400, 'ungültige Event-ID → 400');
-ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'exam']]])['code'] === 400, 'Modus „exam“ nur über Prüfungsabgabe');
+$rej = function (array $item, string $name) use ($a) {
+    $item['id'] ??= uuid();
+    $r = $a->api('answers', ['items' => [$item]]);
+    $ok = $r['code'] === 200 && ($r['json']['saved'] ?? null) === [];
+    if (preg_match('/^[0-9a-f-]{36}$/', $item['id'])) $ok = $ok && in_array($item['id'], $r['json']['rejected'] ?? [], true);
+    ok($ok, $name);
+};
+$rej(['n' => 999, 'chosen' => 'A', 'mode' => 'practice'], 'unbekannte Fragennummer wird abgelehnt');
+$rej(['n' => 5, 'chosen' => 'E', 'mode' => 'practice'], 'ungültige Antwort wird abgelehnt');
+$rej(['id' => 'keine-uuid', 'n' => 5, 'chosen' => 'A', 'mode' => 'practice'], 'ungültige Event-ID wird nicht gespeichert');
+$rej(['n' => 5, 'chosen' => 'A', 'mode' => 'exam'], 'Modus „exam“ nur über Prüfungsabgabe');
+ok($a->api('answers', ['items' => 'kaputt'])['code'] === 400, 'kaputte Anfrage insgesamt → 400');
 
 // ---------------------------------------------------------------------------
 section('Prüfung');
@@ -191,6 +200,43 @@ ok($sid !== null, 'Schüler in der Benutzerliste gefunden');
 $a->form('admin.php', ['action' => 'reset_pw', 'id' => $sid]);
 ok($s->get('api.php?a=init')['code'] === 401, 'Passwort-Reset durch Admin beendet alle Sitzungen des Benutzers');
 ok($a->init()['code'] === 200, 'Admin bleibt angemeldet');
+
+// ---------------------------------------------------------------------------
+section('Version 1.2: Teilfehler, Lernstand-Reset, Doppelabgabe, Sperren');
+$a->init();
+$good = uuid(); $bad = uuid();
+$r = $a->api('answers', ['items' => [
+    ['id' => $bad, 'n' => 9999, 'chosen' => 'A', 'mode' => 'practice'],
+    ['id' => $good, 'n' => 20, 'chosen' => 'A', 'mode' => 'practice']]]);
+ok($r['code'] === 200 && in_array($good, $r['json']['saved'] ?? [], true) && in_array($bad, $r['json']['rejected'] ?? [], true),
+   'ungültige Antwort im Stapel wird einzeln abgelehnt, gültige wird gespeichert');
+$pv = $a->init()['json']['pv'] ?? 0;
+ok($pv >= 1, 'API liefert Lernstand-Version');
+$a->get('account.php'); $a->form('account.php', ['action' => 'reset_progress']);
+$i = $a->init();
+ok(($i['json']['pv'] ?? 0) === $pv + 1 && (array)($i['json']['progress'] ?? []) === [], 'Reset erhöht Lernstand-Version und leert den Lernstand');
+$r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 30, 'chosen' => 'A', 'mode' => 'practice', 'pv' => $pv]]]);
+ok($r['code'] === 200 && ($r['json']['stale'] ?? 0) === 1 && ($r['json']['progress']['30']['b'] ?? -1) === 0,
+   'nachgereichte Antwort aus der Zeit vor dem Reset ändert den Lernstand nicht');
+$r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 30, 'chosen' => 'A', 'mode' => 'practice', 'pv' => $pv + 1]]]);
+ok(($r['json']['progress']['30']['b'] ?? -1) === 1, 'Antwort mit aktueller Version zählt');
+$eid = uuid();
+$a->api('exam', ['id' => $eid, 'kind' => 'custom', 'items' => [['n' => 40, 'chosen' => 'A'], ['n' => 41, 'chosen' => 'B']]]);
+$r = $a->api('exam', ['id' => $eid, 'kind' => 'custom', 'items' => [['n' => 40, 'chosen' => 'A'], ['n' => 41, 'chosen' => 'B']]]);
+ok(($r['json']['duplicate'] ?? false) && ($r['json']['progress']['40']['b'] ?? 0) === 1 && ($r['json']['progress']['41']['w'] ?? false) === true,
+   'doppelte Prüfungsabgabe liefert aktuellen Lernstand der Fragen mit');
+// Sperren und Entsperren: alte Sitzung darf danach nicht wieder gültig werden
+$a->get('admin.php');
+$r = $a->form('admin.php', ['action' => 'reset_pw', 'id' => $sid]);
+preg_match('/<code class="pw">([^<]+)<\/code>/', $r['body'], $pw2);
+$s4 = new Client($BASE);
+$s4->login('schueler', $pw2[1] ?? '');
+$s4->get('account.php');
+$s4->form('account.php', ['action' => 'password', 'old' => $pw2[1] ?? '', 'new' => 'Schueler-Neu-2026', 'repeat' => 'Schueler-Neu-2026']);
+ok($s4->init()['code'] === 200, 'Schüler wieder angemeldet');
+$a->get('admin.php'); $a->form('admin.php', ['action' => 'toggle', 'id' => $sid]); // sperren
+$a->get('admin.php'); $a->form('admin.php', ['action' => 'toggle', 'id' => $sid]); // entsperren, ohne dass der Schüler dazwischen etwas tut
+ok($s4->get('api.php?a=init')['code'] === 401, 'nach Sperren und Entsperren ist die alte Sitzung ungültig');
 
 // ---------------------------------------------------------------------------
 section('Login-Sperre');

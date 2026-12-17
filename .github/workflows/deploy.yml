@@ -15,35 +15,58 @@ concurrency:
 
 jobs:
   test:
-    name: Tests (PHP + MariaDB)
+    name: Tests (PHP ${{ matrix.php }}, ${{ matrix.db }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.2'
+            db: mariadb:10.6
+            health: healthcheck.sh --connect --innodb_initialized
+            browser: false
+          - php: '8.3'
+            db: mysql:8.4
+            health: mysqladmin ping -h 127.0.0.1 -proot
+            browser: false
+          - php: '8.4'
+            db: mariadb:11.8
+            health: healthcheck.sh --connect --innodb_initialized
+            browser: true
     services:
       db:
-        image: mariadb:11.8
+        image: ${{ matrix.db }}
         env:
-          MARIADB_ROOT_PASSWORD: root
-          MARIADB_DATABASE: bzf_test
-          MARIADB_USER: bzf
-          MARIADB_PASSWORD: bzf-test-pass
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: bzf_test
+          MYSQL_USER: bzf
+          MYSQL_PASSWORD: bzf-test-pass
         ports: ['3306:3306']
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
-          --health-interval=5s --health-timeout=5s --health-retries=20
+          --health-cmd="${{ matrix.health }}"
+          --health-interval=5s --health-timeout=5s --health-retries=30
     env:
       BASE_URL: http://127.0.0.1:8000
       MIGRATE_TOKEN: ci-migrate-token-0123456789abcdef
       ADMIN_USER: admin
       ADMIN_PASS: CI-Start-Passwort-1
+      DB_NAME: bzf_test
+      MYSQL: mysql -h127.0.0.1 -uroot -proot
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: PHP-Version und Erweiterungen
-        run: |
-          php -v
-          for ext in pdo_mysql mbstring curl json; do php -m | grep -qix "$ext" || { echo "::error::PHP-Erweiterung $ext fehlt"; exit 1; }; done
+      - name: PHP ${{ matrix.php }} einrichten
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_mysql, mbstring, curl
+          coverage: none
 
       - name: PHP-Syntax prüfen
         run: find site tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: JavaScript-Syntax prüfen
+        run: for f in site/assets/*.js; do node --check "$f"; done
 
       - name: Testkonfiguration
         run: |
@@ -59,8 +82,23 @@ jobs:
           for i in $(seq 1 20); do curl -fsS -o /dev/null "$BASE_URL/login.php" && exit 0; sleep 0.5; done
           cat php-server.log; exit 1
 
+      - name: Upgrade-Test (Datenbank aus Version 1.0, abgebrochene Migration)
+        run: bash tests/upgrade_test.sh
+
       - name: Funktionstests
         run: php tests/run.php
+
+      - name: Playwright einrichten
+        if: matrix.browser
+        run: |
+          pip install playwright==1.63.0
+          python -m playwright install --with-deps chromium
+
+      - name: Browser-Tests (Offline, mehrere Tabs, Neuladen, Prüfung)
+        if: matrix.browser
+        env:
+          ADMIN_PW: Admin-Test-Passwort-1
+        run: python tests/browser_test.py
 
       - name: Server-Log bei Fehlern
         if: failure()
@@ -72,7 +110,7 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Pflicht-Secrets und Variablen prüfen
         env:

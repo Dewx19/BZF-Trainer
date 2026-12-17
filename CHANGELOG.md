@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2 – 17.12.2026
+
+Umsetzung des Re-Audits vom 17.12.2026 (P1 und P2).
+
+### Datenintegrität
+- Warteschlange in IndexedDB mit einem Datensatz je Antwort: mehrere Tabs überschreiben sich nicht mehr; Senden per Web Locks nur aus einem Tab; Anzeige in anderen Tabs per BroadcastChannel (NEW-01)
+- Lernstand-Version: Zurücksetzen wirkt geräteübergreifend, alte nachgereichte Antworten ändern den neuen Lernstand nicht (NEW-02)
+- Migrationen wiederholbar: bereits vorhandene Tabellen/Spalten/Indizes werden übersprungen (NEW-03)
+- Sichtbare Warnung, wenn der Browser Antworten oder die laufende Prüfung nicht speichern kann; Warnung beim Schließen (NEW-04)
+- Zustand „wird gespeichert“ der Prüfung wird gesichert und nach Neustart mit identischem Stand erneut gesendet (NEW-06)
+- Doppelte Prüfungsabgabe liefert den aktuellen Lernstand (NEW-07)
+
+### Sicherheit und Robustheit
+- Login: Rückgabewert von `GET_LOCK` geprüft, zusätzliche Sperre je IP, Locks werden immer freigegeben (NEW-08)
+- Sperren/Entsperren, Passwort-Reset, Passwortwechsel und Rollenwechsel erhöhen die Session-Version im selben UPDATE (NEW-09)
+- API prüft Antworten einzeln (`rejected` statt Ablehnung des ganzen Stapels); Browser unterscheidet Netzwerkfehler, 400, 401, CSRF, 409/429/5xx und wartet mit wachsendem Abstand (NEW-10)
+- CSRF-Fehler der API als JSON; Browser holt einen frischen Token und wiederholt einmal
+
+### Tests und CI
+- Browser-Tests mit Playwright (NEW-11), Upgrade-Test von Version 1.0, Testmatrix PHP 8.2/8.3/8.4 mit MariaDB 10.6/11.8 und MySQL 8.4, PHP-Version fest gesetzt (NEW-12)
+- Fragenkatalog einmalig vollständig gegen das BNetzA-PDF abgeglichen
+- `actions/checkout@v5`
+
+### Bewusst offen
+- Prüfungszeit wird nur im Browser durchgesetzt (NEW-05): Der Trainer ist kein manipulationssicheres Prüfungssystem.
+
 ## 1.1 – 17.12.2026
 
 Umsetzung des Code-Audits vom 17.12.2026.

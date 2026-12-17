@@ -6,9 +6,10 @@ const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { c
 const L = 'ABCD';
 const uuid = () => crypto.randomUUID ? crypto.randomUUID()
   : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+// localStorage für kleine Zustände (laufende Prüfung). set() meldet, ob das Speichern geklappt hat.
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } },
-  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
 
 // Kartensymbole zu Frage 117 und 118
@@ -24,24 +25,37 @@ const box = n => P[n]?.b || 0;
 
 // ---------- Server ----------
 const status = (txt, bad) => { const s = $('sync'); s.textContent = txt; s.classList.toggle('bad', !!bad); };
+let PV = 1;              // Lernstand-Version (steigt beim Zurücksetzen)
+let storageWarn = '';    // Hinweis, wenn der Browser nichts dauerhaft speichern kann
 
-async function api(a, body) {
-  const r = await fetch('api.php?a=' + a, body === undefined
-    ? { credentials: 'same-origin' }
-    : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': CSRF }, body: JSON.stringify(body) });
-  if (r.status === 401) { location.href = 'login.php'; throw new Error('login'); }
-  if (r.status === 403) { location.href = 'account.php'; throw new Error('forbidden'); }
-  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
-  return r.json();
+class ApiError extends Error { constructor(status, code) { super('HTTP ' + status); this.status = status; this.code = code; } }
+
+async function api(a, body, retried) {
+  let r;
+  try {
+    r = await fetch('api.php?a=' + a, body === undefined
+      ? { credentials: 'same-origin' }
+      : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': CSRF }, body: JSON.stringify(body) });
+  } catch (e) { throw new ApiError(0, 'network'); }
+  let data = null; try { data = await r.json(); } catch (e) {}
+  if (r.status === 401) { location.href = 'login.php'; throw new ApiError(401, 'login'); }
+  if (r.status === 403 && data?.error === 'password') { location.href = 'account.php'; throw new ApiError(403, 'password'); }
+  if (r.status === 403 && data?.error === 'csrf' && !retried) {
+    // Token veraltet (z. B. nach Passwortwechsel in einem anderen Tab): frischen holen und einmal wiederholen
+    const fresh = await api('progress');
+    CSRF = fresh.csrf;
+    return api(a, body, true);
+  }
+  if (!r.ok) throw new ApiError(r.status, data?.error || '');
+  return data;
 }
 
-// ---------- Warteschlange (übersteht Neuladen und Browser-Neustart) ----------
+// ---------- Warteschlange (IndexedDB, siehe queue.js) ----------
 // Jede Antwort hat eine eindeutige ID; der Server zählt jede ID nur einmal.
-const qKey = () => 'bzf-queue-' + UID;
-let queue = [];
-let flushing = false;
-const saveQueue = () => store.set(qKey(), queue.length ? queue : null);
-const pendingFor = n => queue.some(e => e.n === n);
+let pending = [];        // Kopie der Warteschlange dieses Benutzers (für Anzeige und pendingFor)
+let flushing = false, backoff = 15000, nextTry = 0;
+const pendingFor = n => pending.some(e => e.n === n);
+const bc = 'BroadcastChannel' in window ? new BroadcastChannel('bzf-trainer') : null;
 
 function applyLocal(n, k) {
   const ok = k === 0, p = P[n] ? { ...P[n] } : { b: 0, w: false, c: 0 };
@@ -49,34 +63,78 @@ function applyLocal(n, k) {
   P[n] = p;
 }
 
-async function flush() {
-  if (flushing || !queue.length) return;
+function showQueueState(err) {
+  const n = pending.length;
+  if (err) status(`${n} Antwort${n === 1 ? '' : 'en'} noch nicht gespeichert – Verbindung prüfen. ${BzfQueue.durable ? 'Sie bleiben in diesem Browser und werden automatisch nachgereicht.' : 'Achtung: Dieser Browser kann sie nicht dauerhaft sichern – Tab bitte offen lassen.'}`, true);
+  else status(storageWarn, !!storageWarn);
+}
+
+/** Lernstand vom Server neu laden (nach Reset auf anderem Gerät oder doppelter Prüfungsabgabe). */
+async function reloadProgress() {
+  const d = await api('progress');
+  P = d.progress || {}; PV = d.pv; CSRF = d.csrf;
+  for (const e of pending) if (e.pv === PV) applyLocal(e.n, L.indexOf(e.chosen));
+}
+
+async function flushNow() {
+  if (flushing || Date.now() < nextTry) return;
   flushing = true;
-  try {
-    while (queue.length) {
-      const batch = queue.slice(0, 50);
+  const run = async () => {
+    pending = await BzfQueue.all(UID);
+    while (pending.length) {
+      const batch = pending.slice(0, 50);
       const res = await api('answers', { items: batch });
-      const done = new Set(res.saved);
-      queue = queue.filter(e => !done.has(e.id));
-      saveQueue();
+      const done = res.saved.concat(res.rejected || []);
+      if (res.rejected?.length) console.warn('BZF: vom Server abgelehnte Antworten verworfen', res.rejected);
+      await BzfQueue.remove(done);
+      const doneSet = new Set(done);
+      pending = pending.filter(e => !doneSet.has(e.id));
+      if (res.pv !== PV) { await reloadProgress(); continue; } // Lernstand wurde woanders zurückgesetzt
       // Server ist maßgeblich – aber nur für Fragen ohne noch ausstehende Antworten
       for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
     }
-    status('');
+  };
+  try {
+    // Nur ein Tab sendet gleichzeitig (Web Locks); doppelte Sendungen wären harmlos, aber unnötig
+    if (navigator.locks) await navigator.locks.request('bzf-flush-' + UID, run); else await run();
+    backoff = 15000; nextTry = 0;
+    showQueueState(false);
   } catch (e) {
-    status('Nicht gespeichert – Verbindung prüfen. Deine Antworten bleiben in diesem Browser und werden automatisch nachgereicht.', true);
+    // 400 betrifft nur einen fehlerhaften Stapel: einzeln senden, damit gültige Antworten durchkommen
+    if (e.status === 400 && pending.length) {
+      for (const ev of pending.slice(0, 50)) {
+        try { await api('answers', { items: [ev] }); await BzfQueue.remove([ev.id]); }
+        catch (e2) { if (e2.status === 400) { console.warn('BZF: Antwort verworfen', ev); await BzfQueue.remove([ev.id]); } else break; }
+      }
+      pending = await BzfQueue.all(UID);
+    }
+    // Netzwerk, 409, 429, 5xx: später erneut, mit wachsendem Abstand (max. 2 Minuten)
+    nextTry = Date.now() + backoff; backoff = Math.min(backoff * 2, 120000);
+    showQueueState(true);
   } finally { flushing = false; }
 }
-setInterval(flush, 15000);
+const flush = () => { nextTry = 0; return flushNow(); };
+setInterval(flushNow, 5000);
 addEventListener('online', flush);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
+// Warnen, wenn noch Antworten nur im Arbeitsspeicher liegen oder eine Abgabe läuft
+addEventListener('beforeunload', e => {
+  if (BzfQueue.memoryCount(UID) || X?.state === 'submitting' || examStoreFailed) { e.preventDefault(); e.returnValue = ''; }
+});
 
-function rec(n, k, mode) {
+async function rec(n, k, mode) {
   applyLocal(n, k);
-  queue.push({ id: uuid(), n, chosen: L[k], mode });
-  saveQueue();
+  const ev = { id: uuid(), uid: UID, n, chosen: L[k], mode, pv: PV, t: Date.now() };
+  pending.push(ev);
+  const durable = await BzfQueue.add(ev);
+  if (!durable && !storageWarn) {
+    storageWarn = 'Achtung: Dieser Browser kann Antworten nicht dauerhaft zwischenspeichern (privater Modus oder Speicher voll). Bei Verbindungsproblemen bitte den Tab nicht schließen.';
+  }
+  bc?.postMessage({ t: 'answer', uid: UID, n, k, pv: PV });
   flush();
 }
+// Antworten aus anderen Tabs sofort anzeigen
+if (bc) bc.onmessage = m => { const d = m.data; if (d?.uid === UID && d.t === 'answer' && d.pv === PV) applyLocal(d.n, d.k); };
 
 // ---------- Auswahl ----------
 const pool = (tid, f) => Q.filter(q => (tid < 0 || q.t === tid) && (f === 'weak' ? box(q.n) < 3 : f === 'wrong' ? P[q.n]?.w : true));
@@ -138,7 +196,10 @@ $('topicK').onchange = () => { recent = []; nextK(); };
 // Zustände: running → submitting → done | failed (failed → submitting bei erneutem Versuch)
 const xKey = () => 'bzf-exam-' + UID;
 let X = null, tick = null;
-const saveX = () => store.set(xKey(), X && (X.state === 'running' || X.state === 'failed') ? X : null);
+// Auch der Zustand "submitting" wird gespeichert: Schließt sich der Browser während der Abgabe,
+// sendet er beim nächsten Start genau denselben Stand erneut (gleiche ID → Server liefert das gespeicherte Ergebnis).
+let examStoreFailed = false;
+const saveX = () => { examStoreFailed = !store.set(xKey(), X || null); };
 const fmtTime = s => { s = Math.max(0, Math.round(s)); return `${String(s / 60 | 0).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const left = () => X.deadline ? (X.deadline - Date.now()) / 1000 : null;
 
@@ -167,7 +228,7 @@ function startExam(kind, count, weak) {
   const qs = shuffle(src.slice(0, count)).map(q => q.n);
   const now = Date.now();
   X = { id: uuid(), kind, qs, ord: qs.map(() => shuffle([0, 1, 2, 3])), ans: qs.map(() => null), mark: qs.map(() => false),
-        i: 0, started: now, deadline: kind === 'official' ? now + OFF.seconds * 1000 : null, state: 'running' };
+        i: 0, started: now, deadline: kind === 'official' ? now + OFF.seconds * 1000 : null, state: 'running', pv: PV };
   saveX(); runExam();
 }
 
@@ -190,7 +251,8 @@ function drawP() {
   }
   const i = X.i, q = byN[X.qs[i]], o = X.ord[i], a = X.ans[i];
   const answered = X.ans.filter(v => v != null).length;
-  const head = `<div class="ehead"><span><strong>${i + 1}</strong> / ${X.qs.length}</span><span>${answered} beantwortet</span>${X.deadline ? `<span class="timer">Restzeit <strong id="ptime">${fmtTime(left())}</strong></span>` : ''}</div>`;
+  const warn = examStoreFailed ? '<p class="alert">Dieser Browser kann die laufende Prüfung nicht zwischenspeichern. Bitte die Seite nicht neu laden oder schließen.</p>' : '';
+  const head = warn + `<div class="ehead"><span><strong>${i + 1}</strong> / ${X.qs.length}</span><span>${answered} beantwortet</span>${X.deadline ? `<span class="timer">Restzeit <strong id="ptime">${fmtTime(left())}</strong></span>` : ''}</div>`;
   const grid = X.kind === 'official' || X.qs.length <= 100
     ? `<div class="grid" role="navigation" aria-label="Fragenübersicht">${X.qs.map((_, j) => `<button class="g${X.ans[j] != null ? ' a' : ''}${X.mark[j] ? ' m' : ''}${j === i ? ' c' : ''}" data-j="${j}" aria-label="Frage ${j + 1}">${j + 1}</button>`).join('')}</div>
        <div class="legend small"><span><i class="lg-a"></i>beantwortet</span><span><i class="lg-m"></i>markiert</span><span><i class="lg-c"></i>aktuell</span></div>` : '';
@@ -199,19 +261,21 @@ function drawP() {
     <div class="foot"><button class="btn alt" id="pb" ${i ? '' : 'disabled'}>Zurück</button>${i < X.qs.length - 1 ? '<button class="btn" id="pn">Weiter</button>' : '<span></span>'}<button class="btn mag" id="pf">Abgeben</button></div>` + grid;
 }
 
-async function submitExam(timeout) {
-  if (!X || X.state === 'submitting') return;
-  X.state = 'submitting'; clearInterval(tick); drawP();
+async function submitExam(timeout, resume) {
+  if (!X || (X.state === 'submitting' && !resume)) return;
+  X.state = 'submitting'; X.timeout = !!(timeout || X.timeout); clearInterval(tick); saveX(); drawP();
   // Eingefrorene Kopie: Die Auswertung nutzt nur diesen Stand
   const snap = JSON.parse(JSON.stringify(X));
+  timeout = snap.timeout;
   const items = snap.qs.map((n, j) => ({ n, chosen: snap.ans[j] == null ? null : L[snap.ans[j]] }));
   let res;
   for (let attempt = 0; attempt < 3; attempt++) {
-    try { res = await api('exam', { id: snap.id, kind: snap.kind, started: snap.started, items }); break; }
-    catch (e) { if (e.status !== 409) { res = null; break; } }
+    try { res = await api('exam', { id: snap.id, kind: snap.kind, started: snap.started, pv: snap.pv, items }); break; }
+    catch (e) { res = null; if (e.status !== 409) break; await new Promise(r => setTimeout(r, 1000)); }
   }
   if (!res) { X.state = 'failed'; saveX(); drawP(); return; }
-  for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
+  if (res.pv !== PV) { try { await reloadProgress(); } catch (e) {} }
+  else for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
   X = null; saveX(); exams = null;
   showResult(snap, res, timeout);
 }
@@ -324,7 +388,7 @@ document.addEventListener('keydown', e => {
 (async () => {
   try {
     const d = await api('init');
-    Q = d.questions; T = d.topics; P = d.progress || {}; CSRF = d.csrf; UID = d.user; OFF = d.official || OFF;
+    Q = d.questions; T = d.topics; P = d.progress || {}; CSRF = d.csrf; UID = d.user; PV = d.pv || 1; OFF = d.official || OFF;
   } catch (e) {
     $('loading').textContent = 'Die Fragen konnten nicht geladen werden. Bitte Seite neu laden.';
     return;
@@ -332,23 +396,35 @@ document.addEventListener('keydown', e => {
   for (const q of Q) byN[q.n] = q;
   $('loading').remove();
 
-  // Nicht übertragene Antworten aus einer früheren Sitzung nachreichen und lokal anzeigen
-  queue = (store.get(qKey()) || []).filter(e => e && byN[e.n] && e.id);
-  for (const e of queue) applyLocal(e.n, L.indexOf(e.chosen));
-  if (queue.length) { status(`${queue.length} gespeicherte Antworten werden übertragen …`); flush(); }
+  // Warteschlange öffnen; Antworten aus Version 1.1 (localStorage) übernehmen
+  if (!await BzfQueue.init()) {
+    storageWarn = 'Achtung: Dieser Browser kann Antworten nicht dauerhaft zwischenspeichern (privater Modus oder deaktivierter Speicher). Bei Verbindungsproblemen bitte den Tab nicht schließen.';
+    status(storageWarn, true);
+  }
+  const legacy = store.get('bzf-queue-' + UID);
+  if (Array.isArray(legacy)) {
+    for (const e of legacy) if (e?.id && byN[e.n]) await BzfQueue.add({ ...e, uid: UID, pv: e.pv || PV, t: e.t || Date.now() });
+    store.set('bzf-queue-' + UID, null);
+  }
+  // Nicht übertragene Antworten (auch aus anderen Tabs oder früheren Sitzungen) anzeigen und nachreichen
+  pending = (await BzfQueue.all(UID)).filter(e => byN[e.n]);
+  for (const e of pending) if (e.pv === PV) applyLocal(e.n, L.indexOf(e.chosen));
+  if (pending.length) { status(`${pending.length} gespeicherte Antworten werden übertragen …`); flush(); }
 
   const opts = `<option value="-1">Alle Themenbereiche (${Q.length})</option>` + T.map(t => `<option value="${t.id}">${esc(t.name)} (${Q.filter(q => q.t === t.id).length})</option>`).join('');
   for (const id of ['topicU', 'topicK', 'topicC']) $(id).innerHTML = opts;
   nextU();
 
-  // Laufende oder nicht gespeicherte Prüfung fortsetzen
+  // Laufende, abgebrochene oder nicht gespeicherte Prüfung fortsetzen
   const saved = store.get(xKey());
   let h = location.hash.slice(1);
   if (saved && Array.isArray(saved.qs) && saved.qs.every(n => byN[n])) {
     X = saved;
-    if (X.state === 'running' && X.deadline && left() <= 0) { show('pruefung'); return submitExam(true); }
+    show('pruefung');
+    if (X.state === 'submitting') return submitExam(false, true);            // Abgabe war unterbrochen
+    if (X.state === 'running' && X.deadline && left() <= 0) return submitExam(true);
     if (X.state === 'running') runExam(); else drawP();
-    h = 'pruefung';
+    return;
   }
   show(VIEWS.includes(h) ? h : 'ueben');
 })();

@@ -40,17 +40,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $err = 'Das eigene Konto kann hier nicht gesperrt, gelöscht oder herabgestuft werden.';
     } elseif ($action === 'reset_pw' && $id > 0) {
         $tempPw = gen_password();
-        $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?')
+        // Passwort und Session-Version atomar: alle Sessions dieses Benutzers enden (z. B. bei kompromittiertem Konto)
+        $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 1, session_version = session_version + 1 WHERE id = ?')
             ->execute([password_hash($tempPw, PASSWORD_DEFAULT), $id]);
-        // Alle bestehenden Sessions dieses Benutzers beenden (z. B. bei kompromittiertem Konto)
-        bump_session_version($id, true);
+        keep_own_session($id);
         $msg = 'Neues Startpasswort erzeugt, alle Sitzungen des Benutzers beendet.';
     } elseif ($action === 'toggle' && $id > 0) {
-        $pdo->prepare('UPDATE users SET active = 1 - active WHERE id = ?')->execute([$id]);
-        $msg = 'Status geändert.';
+        // Mit der Session-Version: Eine alte Sitzung wird nach dem Entsperren nicht wieder gültig
+        $pdo->prepare('UPDATE users SET active = 1 - active, session_version = session_version + 1 WHERE id = ?')->execute([$id]);
+        $msg = 'Status geändert, alle Sitzungen des Benutzers beendet.';
     } elseif ($action === 'role' && $id > 0) {
-        $pdo->prepare("UPDATE users SET role = IF(role = 'admin', 'user', 'admin') WHERE id = ?")->execute([$id]);
-        bump_session_version($id, false); // neue Rechte gelten erst nach erneutem Login
+        // Rolle und Session-Version atomar: neue Rechte gelten erst nach erneutem Login
+        $pdo->prepare("UPDATE users SET role = IF(role = 'admin', 'user', 'admin'), session_version = session_version + 1 WHERE id = ?")->execute([$id]);
         $msg = 'Rolle geändert, der Benutzer muss sich neu anmelden.';
     } elseif ($action === 'delete' && $id > 0) {
         $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);

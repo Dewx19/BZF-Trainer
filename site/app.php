@@ -60,5 +60,6 @@ page_head('BZF Prüfungstrainer', $user);
     <div id="list"></div>
   </section>
 </main>
-<script src="assets/app.js?v=2"></script>
+<script src="assets/queue.js?v=3"></script>
+<script src="assets/app.js?v=3"></script>
 <?php page_foot();

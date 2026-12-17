@@ -13,7 +13,8 @@ Erstellt von **Patrick Brandt**. Live: https://gabriel19.de/BZF-Trainer/
 - **Freier Test** mit 20–261 Fragen ohne Zeitlimit
 - **Lernstand** je Themenbereich und Verlauf der Prüfungen
 - **Katalog** mit Suche
-- Lernstand liegt in der Datenbank. Antworten, die wegen Verbindungsproblemen nicht übertragen wurden, bleiben im Browser gespeichert und werden automatisch nachgereicht – auch nach Neustart des Browsers. Jede Antwort hat eine eindeutige ID und zählt nur einmal.
+- Lernstand liegt in der Datenbank. Antworten, die wegen Verbindungsproblemen nicht übertragen wurden, bleiben im Browser (IndexedDB, ein Datensatz je Antwort, auch über mehrere Tabs) gespeichert und werden automatisch nachgereicht – auch nach Neustart des Browsers. Jede Antwort hat eine eindeutige ID und zählt nur einmal. Kann der Browser nichts dauerhaft speichern, erscheint eine Warnung.
+- Lernstand zurücksetzen wirkt auf allen Geräten: Antworten, die ein Gerät noch aus der Zeit davor nachreicht, landen nur in der Historie.
 
 Das Prüfungsformat (100 Fragen / 60 Minuten / 75 richtig) entspricht verbreiteten Beschreibungen der BZF-Theorieprüfung; verbindlich sind die Vorgaben der Bundesnetzagentur.
 
@@ -28,7 +29,7 @@ Das Prüfungsformat (100 Fragen / 60 Minuten / 75 richtig) entspricht verbreitet
 site/                     ← wird auf den Webspace hochgeladen (= Document Root der App)
   index.php               Weiterleitung zu Login oder Trainer
   login.php / logout.php
-  app.php                 Trainer-Oberfläche
+  app.php                 Trainer-Oberfläche (assets/app.js, assets/queue.js)
   api.php                 JSON-API (Fragen, Antworten, Prüfungen)
   account.php             Passwort, Anzeigename, andere Geräte abmelden, Lernstand zurücksetzen
   admin.php               Benutzerverwaltung (nur Admins)
@@ -41,7 +42,9 @@ site/                     ← wird auf den Webspace hochgeladen (= Document Root
     migrations/           SQL-Migrationen (001_…, 002_…)
     data/questions.json   Fragenkatalog 2024
 tests/
-  run.php                 Funktionstests (68 Prüfungen)
+  run.php                 Funktionstests gegen die API (77 Prüfungen)
+  browser_test.py         Browser-Tests mit Playwright (Offline, mehrere Tabs, Neuladen, Prüfung)
+  upgrade_test.sh         Upgrade einer Datenbank aus Version 1.0, abgebrochene Migration
   catalog.sha256          Prüfsumme des geprüften Fragenkatalogs
 ```
 
@@ -62,25 +65,32 @@ tests/
 
 | Tabelle | Inhalt |
 |---|---|
-| `users` | Benutzer, Passwort-Hash, Rolle `user`/`admin`, aktiv, Passwortwechsel-Pflicht, `session_version` |
+| `users` | Benutzer, Passwort-Hash, Rolle `user`/`admin`, aktiv, Passwortwechsel-Pflicht, `session_version`, `progress_version` |
 | `topics` | 14 Themenbereiche mit Fragenbereich |
 | `questions` | 261 Fragen, Antworten A–D (A ist laut Katalog immer richtig) |
 | `progress` | Lernstand je Benutzer und Frage: Stufe 0–5, zuletzt falsch, Zähler |
-| `answers` | jede Antwort mit Modus (Üben/Karteikarte/Prüfung) und eindeutiger `event_id` |
+| `answers` | jede Antwort mit Modus (Üben/Karteikarte/Prüfung), eindeutiger `event_id`, Lernstand-Version und ob sie in den Lernstand eingeflossen ist (`applied`) |
 | `exams` | Prüfungen mit `client_id` (keine Doppelabgabe), Art (Simulation/frei), Dauer, bestanden |
 | `login_attempts` | Login-Versuche für die Sperre, werden nach 90 Tagen gelöscht |
 | `schema_migrations` | bereits angewendete Migrationen |
 
-Neue Migrationen als `site/includes/migrations/003_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet.
+Neue Migrationen als `site/includes/migrations/004_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet. Bricht eine Migration mittendrin ab, geht der nächste Lauf trotzdem durch: Schritte, deren Tabelle, Spalte oder Index schon existiert, werden übersprungen. Jede Migration sollte daher aus einzelnen `CREATE TABLE IF NOT EXISTS`/`ALTER TABLE … ADD …`-Schritten bestehen.
 
 ## Tests
 
-`tests/run.php` prüft ohne zusätzliche Bibliotheken gegen eine laufende Instanz: Fragenkatalog (Vollständigkeit, Stichproben gegen das Original, Prüfsumme), Migration (leer und wiederholt), Sicherheits-Header, Login und Passwortwechsel, CSRF, Lernstand und Idempotenz, Prüfungsvalidierung und Bestehensgrenze, Rechte, Session-Invalidierung und Login-Sperre.
+- **`tests/run.php`** (ohne Bibliotheken): Fragenkatalog (Vollständigkeit, Stichproben, Prüfsumme), Migration, Sicherheits-Header, Login und Passwortwechsel, CSRF, Lernstand und Idempotenz, Teilfehler im Stapel, Lernstand-Reset mit veralteten Antworten, Prüfungsvalidierung und Bestehensgrenze, doppelte Abgabe, Rechte, Session-Invalidierung (auch nach Sperren/Entsperren), Login-Sperre.
+- **`tests/browser_test.py`** (Playwright): Offline-Antworten aus zwei Tabs, Browser-Neustart, Reset auf anderem Gerät, Schließen während der Prüfungsabgabe, Prüfungssimulation mit Timer und automatischer Abgabe.
+- **`tests/upgrade_test.sh`**: Datenbank aus Version 1.0 mit Daten aktualisieren; mittendrin abgebrochene Migration wiederholen.
+
+Die CI testet drei Kombinationen: PHP 8.2 + MariaDB 10.6, PHP 8.3 + MySQL 8.4, PHP 8.4 + MariaDB 11.8 (inkl. Browser-Tests). Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.
+
+Der Fragenkatalog wurde am 17.12.2026 einmalig vollständig gegen das PDF der Bundesnetzagentur abgeglichen: alle 261 Fragen und 1.044 Antworten stimmen wörtlich überein, Antwort A ist jeweils die erste im Original.
 
 ```bash
 cp site/includes/config.example.php site/includes/config.php   # Zugangsdaten eintragen, 'https_only' => false
 php -S 127.0.0.1:8000 -t site
-BASE_URL=http://127.0.0.1:8000 MIGRATE_TOKEN=… ADMIN_USER=admin ADMIN_PASS=… php tests/run.php
+export BASE_URL=http://127.0.0.1:8000 MIGRATE_TOKEN=… ADMIN_USER=admin ADMIN_PASS=… DB_NAME=… MYSQL="mysql -uroot -p…"
+bash tests/upgrade_test.sh && php tests/run.php && ADMIN_PW=Admin-Test-Passwort-1 python3 tests/browser_test.py
 ```
 
 Die Tests erwarten eine leere Datenbank.
@@ -89,7 +99,7 @@ Die Tests erwarten eine leere Datenbank.
 
 Workflow `Test und Deploy`:
 
-1. **Tests** gegen MariaDB 11.8 (auch bei Pull Requests)
+1. **Tests** in drei Kombinationen aus PHP und Datenbank (auch bei Pull Requests)
 2. nur wenn alle Tests grün sind und auf `main`: `config.php` aus den Secrets erzeugen
 3. Upload von `site/` per **FTPS** (TLS erzwungen; akzeptiert wird nur das bekannte Zertifikat des Hosters per Fingerabdruck, da es nicht auf den FTP-Hostnamen ausgestellt ist)
 4. `migrate.php` aufrufen (läuft auf dem Webspace selbst, `DB_HOST` meist `localhost`)

@@ -29,10 +29,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         elseif ($new !== $rep) $err = 'Die beiden neuen Passwörter stimmen nicht überein.';
         elseif ($new === $old) $err = 'Bitte ein anderes Passwort als bisher wählen.';
         else {
-            $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
+            // Passwort und Session-Version in einem Schritt: alle anderen Sessions (z. B. ein gestohlenes Cookie)
+            // werden ungültig, die eigene bleibt bestehen
+            $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 0, session_version = session_version + 1 WHERE id = ?')
                 ->execute([password_hash($new, PASSWORD_DEFAULT), $user['id']]);
-            // Alle anderen Sessions (z. B. ein gestohlenes Cookie) werden ungültig, diese bleibt bestehen
-            bump_session_version((int)$user['id'], true);
+            keep_own_session((int)$user['id']);
             header('Location: ' . ($must ? 'app.php' : 'account.php?ok=pw')); exit;
         }
     }
@@ -43,7 +44,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'reset_progress') {
+        // Neue Lernstand-Version: Antworten, die andere Geräte noch aus der Zeit vor dem Reset nachreichen,
+        // werden gespeichert, verändern den neuen Lernstand aber nicht
+        $pdo->beginTransaction();
+        $pdo->prepare('UPDATE users SET progress_version = progress_version + 1 WHERE id = ?')->execute([$user['id']]);
         $pdo->prepare('DELETE FROM progress WHERE user_id = ?')->execute([$user['id']]);
+        $pdo->commit();
         header('Location: account.php?ok=reset'); exit;
     }
 }

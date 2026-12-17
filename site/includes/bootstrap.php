@@ -105,12 +105,20 @@ function destroy_session(): void
 function bump_session_version(int $uid, bool $keepCurrent): void
 {
     db()->prepare('UPDATE users SET session_version = session_version + 1 WHERE id = ?')->execute([$uid]);
-    if ($keepCurrent && (int)($_SESSION['uid'] ?? 0) === $uid) {
-        $st = db()->prepare('SELECT session_version FROM users WHERE id = ?');
-        $st->execute([$uid]);
-        session_regenerate_id(true);
-        $_SESSION['ver'] = (int)$st->fetchColumn();
-    }
+    if ($keepCurrent) keep_own_session($uid);
+}
+
+/**
+ * Nach einer Änderung, die session_version im selben UPDATE erhöht hat (atomar mit Passwort, Status usw.):
+ * Betrifft die Änderung den angemeldeten Benutzer selbst, bleibt seine laufende Session gültig.
+ */
+function keep_own_session(int $uid): void
+{
+    if ((int)($_SESSION['uid'] ?? 0) !== $uid) return;
+    $st = db()->prepare('SELECT session_version FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    session_regenerate_id(true);
+    $_SESSION['ver'] = (int)$st->fetchColumn();
 }
 
 function h(?string $s): string
@@ -125,10 +133,15 @@ function csrf_token(): string
     return $_SESSION['csrf'];
 }
 
-function csrf_check(?string $token): void
+function csrf_valid(?string $token): bool
 {
     start_session();
-    if (!is_string($token) || empty($_SESSION['csrf']) || !hash_equals($_SESSION['csrf'], $token)) {
+    return is_string($token) && !empty($_SESSION['csrf']) && hash_equals($_SESSION['csrf'], $token);
+}
+
+function csrf_check(?string $token): void
+{
+    if (!csrf_valid($token)) {
         http_response_code(403);
         exit('Ungültige Anfrage (CSRF). Bitte Seite neu laden.');
     }
