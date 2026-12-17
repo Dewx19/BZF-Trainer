@@ -218,7 +218,7 @@ function page_head(string $title, ?array $user = null): void
     echo '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
        . '<meta name="viewport" content="width=device-width,initial-scale=1">'
        . '<title>' . h($title) . '</title>'
-       . '<link rel="stylesheet" href="assets/style.css?v=2">'
+       . '<link rel="stylesheet" href="assets/style.css?v=3">'
        . '</head><body>'
        . '<header class="top"><div class="wrap topin"><a class="brand" href="app.php">BZF Prüfungstrainer</a>' . $nav . '</div></header>';
 }

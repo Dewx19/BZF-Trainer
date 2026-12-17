@@ -57,9 +57,18 @@ let flushing = false, backoff = 15000, nextTry = 0;
 const pendingFor = n => pending.some(e => e.n === n);
 const bc = 'BroadcastChannel' in window ? new BroadcastChannel('bzf-trainer') : null;
 
+// Spaced Repetition (gleiche Regeln wie der Server in api.php):
+// richtig und fällig → Stufe +1, nächster Termin nach dem Abstand der neuen Stufe; richtig, aber zu früh → unverändert;
+// falsch → Stufe 0 und sofort wieder fällig.
+let INTERVALS = [0, 600, 86400, 3 * 86400, 7 * 86400, 14 * 86400];
+let OFFSET = 0;                               // Abweichung der Browser-Uhr von der Server-Uhr (Sekunden)
+const nowS = () => Date.now() / 1000 + OFFSET;
+const isDue = n => P[n] && (P[n].d == null || P[n].d <= nowS());
 function applyLocal(n, k) {
-  const ok = k === 0, p = P[n] ? { ...P[n] } : { b: 0, w: false, c: 0 };
-  p.c++; if (ok) { p.b = Math.min(5, p.b + 1); p.w = false; } else { p.b = 0; p.w = true; }
+  const ok = k === 0, t = nowS(), p = P[n] ? { ...P[n] } : { b: 0, w: false, c: 0, d: null };
+  p.c++;
+  if (ok) { if (p.d == null || p.d <= t) { p.b = Math.min(5, p.b + 1); p.d = t + INTERVALS[p.b]; } p.w = false; }
+  else { p.b = 0; p.w = true; p.d = t; }
   P[n] = p;
 }
 
@@ -72,7 +81,7 @@ function showQueueState(err) {
 /** Lernstand vom Server neu laden (nach Reset auf anderem Gerät oder doppelter Prüfungsabgabe). */
 async function reloadProgress() {
   const d = await api('progress');
-  P = d.progress || {}; PV = d.pv; CSRF = d.csrf;
+  P = d.progress || {}; PV = d.pv; CSRF = d.csrf; OFFSET = d.now - Date.now() / 1000;
   for (const e of pending) if (e.pv === PV) applyLocal(e.n, L.indexOf(e.chosen));
 }
 
@@ -124,6 +133,7 @@ addEventListener('beforeunload', e => {
 
 async function rec(n, k, mode) {
   applyLocal(n, k);
+  stats = null; // Statistik beim nächsten Öffnen neu laden
   const ev = { id: uuid(), uid: UID, n, chosen: L[k], mode, pv: PV, t: Date.now() };
   pending.push(ev);
   const durable = await BzfQueue.add(ev);
@@ -137,26 +147,64 @@ async function rec(n, k, mode) {
 if (bc) bc.onmessage = m => { const d = m.data; if (d?.uid === UID && d.t === 'answer' && d.pv === PV) applyLocal(d.n, d.k); };
 
 // ---------- Auswahl ----------
-const pool = (tid, f) => Q.filter(q => (tid < 0 || q.t === tid) && (f === 'weak' ? box(q.n) < 3 : f === 'wrong' ? P[q.n]?.w : true));
+const inTopic = (q, tid) => tid < 0 || q.t === tid;
+const pool = (tid, f) => Q.filter(q => inTopic(q, tid) && (f === 'weak' ? box(q.n) < 3 : f === 'wrong' ? P[q.n]?.w : true));
 let recent = [];
+const remember = (q, size) => { recent.push(q.n); if (recent.length > Math.min(8, size - 1)) recent.shift(); return q; };
 function pick(list) {
   if (!list.length) return null;
   const c = list.filter(q => !recent.includes(q.n)), src = c.length ? c : list;
   const min = Math.min(...src.map(q => box(q.n)));
   const cand = src.filter(q => box(q.n) <= min + 1);
-  const q = cand[Math.random() * cand.length | 0];
-  recent.push(q.n); if (recent.length > Math.min(8, list.length - 1)) recent.shift();
-  return q;
+  return remember(cand[Math.random() * cand.length | 0], list.length);
 }
+/** Lernplan: zuerst fällige Wiederholungen (niedrige Stufe, längst fällig zuerst), dann neue Fragen. */
+function planOf(tid) {
+  const qs = Q.filter(q => inTopic(q, tid));
+  const due = qs.filter(q => isDue(q.n)).sort((x, y) => box(x.n) - box(y.n) || (P[x.n].d || 0) - (P[y.n].d || 0));
+  const fresh = qs.filter(q => !P[q.n]);
+  const next = Math.min(...qs.filter(q => P[q.n] && !isDue(q.n)).map(q => P[q.n].d));
+  return { due, fresh, next: isFinite(next) ? next : null };
+}
+function pickPlan(plan) {
+  const size = plan.due.length + plan.fresh.length;
+  const fromDue = plan.due.filter(q => !recent.includes(q.n)).slice(0, 5);
+  if (fromDue.length) return remember(fromDue[Math.random() * fromDue.length | 0], size);
+  const fromNew = plan.fresh.filter(q => !recent.includes(q.n));
+  if (fromNew.length) return remember(fromNew[Math.random() * fromNew.length | 0], size);
+  if (plan.due.length) return remember(plan.due[0], size); // nur noch kürzlich gezeigte fällige Fragen übrig
+  return null;
+}
+const when = ts => {
+  const d = new Date((ts - OFFSET) * 1000), today = new Date(), mins = Math.round((ts - nowS()) / 60);
+  if (mins < 60) return `in ${Math.max(1, mins)} Minute${mins === 1 ? '' : 'n'}`;
+  const sameDay = d.toDateString() === today.toDateString();
+  return (sameDay ? 'heute' : d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+};
 const qHead = (q, extra = '') => `<div class="meta"><span><span class="nr">Frage ${q.n}</span> · ${esc(topicName(q))}</span>${extra}</div><p class="q">${esc(q.q)}</p>${SYM[q.n] || ''}`;
-const dots = n => `<span class="dots" title="Lernstufe">${[0, 1, 2].map(i => `<i class="${box(n) > i ? 'on' : ''}"></i>`).join('')}</span>`;
+const dots = n => `<span class="dots" title="Lernstufe ${box(n)} von 5${box(n) >= 3 ? ' – sicher' : ''}">${[0, 1, 2, 3, 4].map(i => `<i class="${box(n) > i ? 'on' : ''}${i === 2 ? ' sure' : ''}"></i>`).join('')}</span>`;
 
 // ---------- Üben ----------
 let U = null;
 function nextU() {
-  const list = pool(+$('topicU').value, $('filtU').value), q = pick(list);
-  if (!q) { $('cardU').innerHTML = '<p class="q">Keine Fragen in dieser Auswahl.</p><p>Wähle „Alle Fragen dieses Bereichs“ oder einen anderen Themenbereich.</p>'; U = null; return; }
-  U = { q, order: shuffle([0, 1, 2, 3]), done: false, left: list.length };
+  const tid = +$('topicU').value, f = $('filtU').value;
+  let q, size;
+  if (f === 'plan') {
+    const plan = planOf(tid);
+    size = plan.due.length + plan.fresh.length;
+    $('planU').textContent = `Fällig: ${plan.due.length} · Neu: ${plan.fresh.length}`;
+    q = pickPlan(plan);
+    if (!q) {
+      $('cardU').innerHTML = `<p class="q">Für jetzt ist alles wiederholt.</p><p>${plan.next ? `Die nächste Wiederholung ist ${esc(when(plan.next))} fällig.` : 'In diesem Bereich gibt es nichts mehr zu tun.'} Vorzeitiges Üben ist möglich, hebt die Stufen aber nicht an.</p>
+        <div class="foot"><span></span><button class="btn alt" id="freeU">Frei weiter üben</button></div>`;
+      U = null; return;
+    }
+  } else {
+    $('planU').textContent = '';
+    const list = pool(tid, f); size = list.length; q = pick(list);
+    if (!q) { $('cardU').innerHTML = '<p class="q">Keine Fragen in dieser Auswahl.</p><p>Wähle „Alle Fragen dieses Bereichs“ oder einen anderen Themenbereich.</p>'; U = null; return; }
+  }
+  U = { q, order: shuffle([0, 1, 2, 3]), done: false, left: size };
   drawU();
 }
 function drawU() {
@@ -165,7 +213,7 @@ function drawU() {
     let c = ''; if (done) { if (k === 0) c = 'ok'; else if (k === choice) c = 'bad'; }
     return `<button class="opt ${c}" data-k="${k}" ${done ? 'disabled' : ''}><b>${i + 1}</b><span>${esc(q.a[k])}</span></button>`;
   }).join('')}</div>
-  <div class="foot"><span class="msg ${done ? (choice === 0 ? 'ok' : 'bad') : ''}">${done ? (choice === 0 ? 'Richtig.' : 'Leider falsch – die grün markierte Antwort ist richtig.') : ''}</span><span class="hint">${U.left} Fragen in der Auswahl</span><button class="btn" id="nxU" ${done ? '' : 'disabled'}>Weiter</button></div>`;
+  <div class="foot"><span class="msg ${done ? (choice === 0 ? 'ok' : 'bad') : ''}">${done ? (choice === 0 ? 'Richtig.' : 'Leider falsch – die grün markierte Antwort ist richtig.') : ''}</span><span class="hint">${done && choice === 0 && P[q.n]?.d > nowS() + 1 ? 'Nächste Wiederholung ' + esc(when(P[q.n].d)) : U.left + ' Fragen in der Auswahl'}</span><button class="btn" id="nxU" ${done ? '' : 'disabled'}>Weiter</button></div>`;
   if (done) $('nxU').focus();
 }
 const answerU = k => { U.choice = k; U.done = true; rec(U.q.n, k, 'practice'); drawU(); };
@@ -173,6 +221,7 @@ $('cardU').addEventListener('click', e => {
   const b = e.target.closest('.opt');
   if (b && U && !U.done) return answerU(+b.dataset.k);
   if (e.target.id === 'nxU') nextU();
+  if (e.target.id === 'freeU') { $('filtU').value = 'all'; nextU(); }
 });
 $('topicU').onchange = $('filtU').onchange = () => { recent = []; nextU(); };
 
@@ -276,7 +325,7 @@ async function submitExam(timeout, resume) {
   if (!res) { X.state = 'failed'; saveX(); drawP(); return; }
   if (res.pv !== PV) { try { await reloadProgress(); } catch (e) {} }
   else for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
-  X = null; saveX(); exams = null;
+  X = null; saveX(); exams = null; stats = null;
   showResult(snap, res, timeout);
 }
 
@@ -319,36 +368,104 @@ $('cardP').addEventListener('click', e => {
 });
 
 // ---------- Lernstand ----------
-let exams = null;
+let exams = null, stats = null;
+const pct = (c, n) => n ? Math.round(c / n * 100) : 0;
 async function drawS() {
   const seen = Q.filter(q => P[q.n]).length, sure = Q.filter(q => box(q.n) >= 3).length, wr = Q.filter(q => P[q.n]?.w).length;
-  $('stats').innerHTML = [[sure, 'sicher (3× richtig in Folge)'], [seen, 'schon gesehen'], [wr, 'zuletzt falsch'], [Q.length - seen, 'noch nie gesehen']]
+  const due = Q.filter(q => isDue(q.n)).length;
+  $('stats').innerHTML = [[sure, 'sicher (Stufe 3 oder höher)'], [due, 'jetzt fällig'], [wr, 'zuletzt falsch'], [Q.length - seen, 'noch nie gesehen']]
     .map(([v, l]) => `<div class="stat"><strong>${v}</strong><span>${l}</span></div>`).join('');
   $('rows').innerHTML = T.map(t => {
     const qs = Q.filter(q => q.t === t.id), n = qs.length || 1;
     const s = qs.filter(q => box(q.n) >= 3).length, w = qs.filter(q => P[q.n]?.w).length, l = qs.filter(q => P[q.n] && box(q.n) < 3 && !P[q.n].w).length;
     return `<div class="row"><span class="lbl">${esc(t.name)} <span class="hint">· Fragen ${t.from}–${t.to}</span></span><span class="pct">${Math.round(s / n * 100)} %</span><div class="track"><div class="s" style="width:${s / n * 100}%"></div><div class="l" style="width:${l / n * 100}%"></div><div class="w" style="width:${w / n * 100}%"></div></div></div>`;
   }).join('');
-  if (!exams) {
-    try { exams = (await api('exams')).exams; } catch (e) { return; }
+
+  // Wiederholungen der nächsten 7 Tage (heute inkl. bereits fälliger)
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+  const days = [...Array(7)].map((_, i) => { const d = new Date(day0); d.setDate(d.getDate() + i); return d; });
+  const counts = days.map((d, i) => Q.filter(q => {
+    if (!P[q.n]) return false;
+    const due = ((P[q.n].d ?? 0) - OFFSET) * 1000;
+    return i === 0 ? due < days[1].getTime() : due >= d.getTime() && (i === 6 || due < days[i + 1].getTime());
+  }).length);
+  const max = Math.max(1, ...counts);
+  $('forecast').innerHTML = days.map((d, i) => `<div class="fc"><span class="fcn">${counts[i]}</span><div class="fcb"><i style="height:${counts[i] / max * 100}%"></i></div><span class="fcd">${i === 0 ? 'heute' : d.toLocaleDateString('de-DE', { weekday: 'short' })}</span></div>`).join('');
+
+  if (!exams || !stats) {
+    try { [exams, stats] = await Promise.all([api('exams').then(r => r.exams), api('stats')]); } catch (e) { return; }
   }
+
+  // Prüfungsbereitschaft: eigene Faustregel aus drei nachvollziehbaren Kriterien
+  const sims = exams.filter(e => e.kind === 'official').slice(0, 3);
+  const simAvg = sims.length ? Math.round(sims.reduce((s, e) => s + e.correct / e.total * 100, 0) / sims.length) : 0;
+  const crit = [
+    { ok: sure / Q.length >= 0.9, title: 'Katalog gefestigt', val: `${pct(sure, Q.length)} %`, goal: 'mindestens 90 % der Fragen auf Stufe 3+', bar: Math.min(100, sure / Q.length / 0.9 * 100) },
+    { ok: wr <= 5 && seen > 0, title: 'Wenig offene Fehler', val: `${wr}`, goal: 'höchstens 5 Fragen zuletzt falsch', bar: seen ? Math.max(0, 100 - Math.max(0, wr - 5) * 5) : 0 },
+    { ok: sims.length === 3 && sims.every(e => e.passed) && simAvg >= 85, title: 'Simulationen sicher bestanden',
+      val: sims.length ? `${sims.filter(e => e.passed).length}/${sims.length} · Ø ${simAvg} %` : 'keine', goal: 'die letzten 3 bestanden, im Schnitt mindestens 85 %', bar: sims.length ? sims.filter(e => e.passed).length / 3 * 100 : 0 },
+  ];
+  const okCount = crit.filter(c => c.ok).length;
+  const verdict = okCount === 3 ? ['go', 'Prüfungsreif'] : okCount === 2 ? ['near', 'Fast so weit'] : ['no', 'Noch nicht prüfungsreif'];
+  $('ready').innerHTML = `<div class="ready-head ${verdict[0]}"><strong>${verdict[1]}</strong><span>${okCount} von 3 Kriterien erfüllt</span></div>
+    <div class="crit">${crit.map(c => `<div class="ci ${c.ok ? 'ok' : ''}"><span class="ct">${c.ok ? '✓' : '○'} ${c.title}</span><strong>${esc(c.val)}</strong><span class="cg">${c.goal}</span><div class="track"><div class="s" style="width:${c.bar}%"></div></div></div>`).join('')}</div>
+    <p class="hint">Eigene Faustregel des Trainers, keine offizielle Vorgabe.</p>`;
+
+  const M = stats.modes || {}, row = (key, label, note) => {
+    const m = M[key] || { n: 0, c: 0, n30: 0, c30: 0 };
+    return `<div class="row"><span class="lbl">${label} <span class="hint">· ${m.n} Antworten${m.n30 !== m.n ? `, davon ${m.n30} in 30 Tagen (${pct(m.c30, m.n30)} %)` : ''}${note ? ' · ' + note : ''}</span></span><span class="pct">${pct(m.c, m.n)} %</span><div class="track"><div class="s" style="width:${pct(m.c, m.n)}%"></div><div class="w" style="width:${m.n ? 100 - pct(m.c, m.n) : 0}%"></div></div></div>`;
+  };
+  $('modes').innerHTML = row('practice', 'Üben (Multiple Choice)') + row('exam', 'Prüfungen (Multiple Choice)') + row('cards', 'Karteikarten', 'eigene Einschätzung „gewusst“')
+    + `<p class="hint">An ${stats.days30} von 30 Tagen gelernt.</p>`;
+
+  if (stats.top_wrong?.length) {
+    $('topwrong').innerHTML = stats.top_wrong.filter(t => byN[t.n]).map(t => `<button class="tw" data-n="${t.n}"><span class="nr">${t.n}</span><span class="twq">${esc(byN[t.n].q)}</span><span class="twc bad">${t.w}× falsch</span><span class="hint">von ${t.s}</span></button>`).join('');
+  }
+
   if (exams.length) {
     $('exams').innerHTML = exams.map(e => {
-      const pct = Math.round(e.correct / e.total * 100), d = new Date(e.at);
+      const p = Math.round(e.correct / e.total * 100), d = new Date(e.at);
       const label = e.kind === 'official' ? `Simulation · <span class="${e.passed ? 'good' : 'bad'}">${e.passed ? 'bestanden' : 'nicht bestanden'}</span>` : 'Freier Test';
       const dur = e.duration != null ? ` · ${Math.round(e.duration / 60)} min` : '';
-      return `<div class="row"><span class="lbl">${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} <span class="hint">· ${label} · ${e.correct} von ${e.total}${dur}</span></span><span class="pct">${pct} %</span><div class="track"><div class="s" style="width:${pct}%"></div><div class="w" style="width:${100 - pct}%"></div></div></div>`;
+      return `<div class="row"><span class="lbl">${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} <span class="hint">· ${label} · ${e.correct} von ${e.total}${dur}</span></span><span class="pct">${p} %</span><div class="track"><div class="s" style="width:${p}%"></div><div class="w" style="width:${100 - p}%"></div></div></div>`;
     }).join('');
   }
 }
+// Klick auf einen häufigen Fehler: im Katalog mit Verlauf öffnen
+$('topwrong').addEventListener('click', e => {
+  const b = e.target.closest('.tw'); if (!b) return;
+  $('search').value = '#' + b.dataset.n; $('topicC').value = '-1';
+  show('katalog');
+  openHistory(+b.dataset.n);
+});
 
 // ---------- Katalog ----------
+const MODE = { practice: 'Üben', cards: 'Karteikarte', exam: 'Prüfung' };
 function drawC() {
   const s = $('search').value.trim().toLowerCase(), tid = +$('topicC').value;
-  const list = Q.filter(q => (tid < 0 || q.t === tid) && (!s || (q.n + ' ' + q.q + ' ' + q.a.join(' ')).toLowerCase().includes(s)));
-  $('ccount').textContent = `${list.length} Fragen · richtige Antwort jeweils zuerst und grün`;
-  $('list').innerHTML = list.map(q => `<div class="kq"><h3><span class="nr">${q.n}</span> ${esc(q.q)}</h3>${SYM[q.n] || ''}<ol>${q.a.map(a => `<li>${esc(a)}</li>`).join('')}</ol></div>`).join('');
+  const exact = s.match(/^#(\d+)$/);
+  const list = Q.filter(q => exact ? q.n === +exact[1] : (inTopic(q, tid) && (!s || (q.n + ' ' + q.q + ' ' + q.a.join(' ')).toLowerCase().includes(s))));
+  $('ccount').textContent = `${list.length} Fragen · richtige Antwort jeweils zuerst und grün · „#12“ sucht genau Frage 12`;
+  $('list').innerHTML = list.map(q => {
+    const p = P[q.n];
+    const meta = p ? `Stufe ${p.b} · ${p.c}× beantwortet${p.w ? ' · <span class="bad">zuletzt falsch</span>' : ''} · ${isDue(q.n) ? 'jetzt fällig' : 'fällig ' + esc(when(p.d))}` : 'noch nicht geübt';
+    return `<div class="kq" id="kq${q.n}"><h3><span class="nr">${q.n}</span> ${esc(q.q)}</h3>${SYM[q.n] || ''}<ol>${q.a.map(a => `<li>${esc(a)}</li>`).join('')}</ol>
+      <div class="kmeta"><span class="hint">${meta}</span>${p ? `<button class="mini hist" data-n="${q.n}">Mein Verlauf</button>` : ''}</div><div class="histbox" id="h${q.n}"></div></div>`;
+  }).join('');
 }
+async function openHistory(n) {
+  const box = document.getElementById('h' + n); if (!box) return;
+  if (box.dataset.open) { box.innerHTML = ''; delete box.dataset.open; return; }
+  box.dataset.open = 1; box.innerHTML = '<p class="hint">Wird geladen …</p>';
+  try {
+    const h = await api('history&n=' + n), q = byN[n];
+    box.innerHTML = h.answers.length ? `<ul class="hist-list">${h.answers.map(a => {
+      const d = new Date(a.at), k = a.chosen ? 'ABCD'.indexOf(a.chosen) : -1;
+      return `<li class="${a.ok ? 'good' : 'bad'}">${a.ok ? '✓' : '✗'} <span>${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} · ${MODE[a.mode] || a.mode}${a.applied ? '' : ' · vor Reset, nicht gewertet'}</span>${!a.ok ? `<em>${k >= 0 && a.mode !== 'cards' ? '„' + esc(q.a[k]) + '“' : a.mode === 'cards' ? 'nicht gewusst' : 'nicht beantwortet'}</em>` : ''}</li>`;
+    }).join('')}</ul>` : '<p class="hint">Noch keine Antworten.</p>';
+  } catch (e) { box.innerHTML = '<p class="hint bad">Verlauf konnte nicht geladen werden.</p>'; }
+}
+$('list').addEventListener('click', e => { const b = e.target.closest('.hist'); if (b) openHistory(+b.dataset.n); });
 $('search').oninput = $('topicC').onchange = drawC;
 
 // ---------- Navigation ----------
@@ -389,6 +506,7 @@ document.addEventListener('keydown', e => {
   try {
     const d = await api('init');
     Q = d.questions; T = d.topics; P = d.progress || {}; CSRF = d.csrf; UID = d.user; PV = d.pv || 1; OFF = d.official || OFF;
+    OFFSET = (d.now || Date.now() / 1000) - Date.now() / 1000; if (d.intervals) INTERVALS = d.intervals;
   } catch (e) {
     $('loading').textContent = 'Die Fragen konnten nicht geladen werden. Bitte Seite neu laden.';
     return;

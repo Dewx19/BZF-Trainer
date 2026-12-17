@@ -7,12 +7,12 @@ Erstellt von **Patrick Brandt**. Live: https://gabriel19.de/BZF-Trainer/
 ## Funktionen
 
 - **Login** mit Benutzerverwaltung (kein offenes Registrieren – Konten legt ein Administrator an, Startpasswort muss beim ersten Login geändert werden)
-- **Üben** mit gemischten Antworten; unsichere Fragen kommen häufiger (Karteikasten-Prinzip, ab 3× richtig in Folge = sicher)
+- **Üben nach Lernplan** (Spaced Repetition): zuerst fällige Wiederholungen, dann neue Fragen. Richtig zur fälligen Zeit → eine Stufe höher, nächste Wiederholung nach 10 Minuten, 1, 3, 7 bzw. 14 Tagen; ab Stufe 3 gilt eine Frage als sicher. Falsch → Stufe 0, sofort wieder fällig. Vorzeitiges Wiederholen ist möglich, hebt die Stufe aber nicht an. Daneben freies Üben, nur unsichere oder nur zuletzt falsche Fragen.
 - **Karteikarten** zum Selbstabfragen (in der Statistik getrennt als Modus `cards` gespeichert)
 - **Prüfungssimulation**: 100 zufällige Fragen, 60 Minuten, bestanden ab 75 richtigen Antworten, unbeantwortet = falsch, Fragenübersicht mit Markierungen, automatische Abgabe bei Zeitablauf, läuft nach Neuladen weiter
 - **Freier Test** mit 20–261 Fragen ohne Zeitlimit
-- **Lernstand** je Themenbereich und Verlauf der Prüfungen
-- **Katalog** mit Suche
+- **Lernstand**: Prüfungsbereitschaft (Faustregel: ≥ 90 % der Fragen sicher, ≤ 5 offene Fehler, letzte 3 Simulationen bestanden mit Ø ≥ 85 %), Vorschau der Wiederholungen für 7 Tage, Trefferquote getrennt nach Üben, Prüfungen und Karteikarten, häufigste Fehler, Fortschritt je Themenbereich, Prüfungsverlauf
+- **Katalog** mit Suche (`#12` findet genau Frage 12), eigener Stufe, Fälligkeit und Antwortverlauf je Frage
 - Lernstand liegt in der Datenbank. Antworten, die wegen Verbindungsproblemen nicht übertragen wurden, bleiben im Browser (IndexedDB, ein Datensatz je Antwort, auch über mehrere Tabs) gespeichert und werden automatisch nachgereicht – auch nach Neustart des Browsers. Jede Antwort hat eine eindeutige ID und zählt nur einmal. Kann der Browser nichts dauerhaft speichern, erscheint eine Warnung.
 - Lernstand zurücksetzen wirkt auf allen Geräten: Antworten, die ein Gerät noch aus der Zeit davor nachreicht, landen nur in der Historie.
 
@@ -20,7 +20,7 @@ Das Prüfungsformat (100 Fragen / 60 Minuten / 75 richtig) entspricht verbreitet
 
 ## Technik
 
-- PHP **8.2 oder neuer** (empfohlen 8.3/8.4), Erweiterungen `pdo_mysql`, `mbstring`
+- PHP **8.2 oder neuer** (produktiv: 8.4), Erweiterungen `pdo_mysql`, `mbstring`
 - MariaDB **10.6+** (empfohlen 10.11 LTS oder 11.8 LTS) oder MySQL **8.0+** (empfohlen 8.4 LTS)
 - Apache 2.4 mit `.htaccess` (`mod_rewrite`, `mod_authz_core`)
 - Keine Abhängigkeiten: kein Composer, kein npm, kein Build-Schritt. Schriften (B612, SIL Open Font License) liegen lokal in `assets/fonts/` – es werden keine Daten an Google o. ä. übertragen.
@@ -68,13 +68,13 @@ tests/
 | `users` | Benutzer, Passwort-Hash, Rolle `user`/`admin`, aktiv, Passwortwechsel-Pflicht, `session_version`, `progress_version` |
 | `topics` | 14 Themenbereiche mit Fragenbereich |
 | `questions` | 261 Fragen, Antworten A–D (A ist laut Katalog immer richtig) |
-| `progress` | Lernstand je Benutzer und Frage: Stufe 0–5, zuletzt falsch, Zähler |
+| `progress` | Lernstand je Benutzer und Frage: Stufe 0–5, zuletzt falsch, Zähler, letzte Wiederholung, nächste Fälligkeit (`due_at`) |
 | `answers` | jede Antwort mit Modus (Üben/Karteikarte/Prüfung), eindeutiger `event_id`, Lernstand-Version und ob sie in den Lernstand eingeflossen ist (`applied`) |
 | `exams` | Prüfungen mit `client_id` (keine Doppelabgabe), Art (Simulation/frei), Dauer, bestanden |
 | `login_attempts` | Login-Versuche für die Sperre, werden nach 90 Tagen gelöscht |
 | `schema_migrations` | bereits angewendete Migrationen |
 
-Neue Migrationen als `site/includes/migrations/004_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet. Bricht eine Migration mittendrin ab, geht der nächste Lauf trotzdem durch: Schritte, deren Tabelle, Spalte oder Index schon existiert, werden übersprungen. Jede Migration sollte daher aus einzelnen `CREATE TABLE IF NOT EXISTS`/`ALTER TABLE … ADD …`-Schritten bestehen.
+Neue Migrationen als `site/includes/migrations/005_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet. Bricht eine Migration mittendrin ab, geht der nächste Lauf trotzdem durch: Schritte, deren Tabelle, Spalte oder Index schon existiert, werden übersprungen. Jede Migration sollte daher aus einzelnen `CREATE TABLE IF NOT EXISTS`/`ALTER TABLE … ADD …`-Schritten bestehen.
 
 ## Tests
 
@@ -82,7 +82,9 @@ Neue Migrationen als `site/includes/migrations/004_….sql` ablegen; sie werden 
 - **`tests/browser_test.py`** (Playwright): Offline-Antworten aus zwei Tabs, Browser-Neustart, Reset auf anderem Gerät, Schließen während der Prüfungsabgabe, Prüfungssimulation mit Timer und automatischer Abgabe.
 - **`tests/upgrade_test.sh`**: Datenbank aus Version 1.0 mit Daten aktualisieren; mittendrin abgebrochene Migration wiederholen.
 
-Die CI testet drei Kombinationen: PHP 8.2 + MariaDB 10.11 (wie der Webspace am 17.12.2026), PHP 8.3 + MySQL 8.4, PHP 8.4 + MariaDB 11.8 (inkl. Browser-Tests). Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.
+Die CI testet drei Kombinationen: PHP 8.4 + MariaDB 10.11 (wie der Webspace, inkl. Browser-Tests), PHP 8.3 + MySQL 8.4, PHP 8.5 + MariaDB 11.8. Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.
+
+Für die Spaced-Repetition-Tests verschiebt `tests/run.php` Fälligkeiten direkt in der Datenbank (gleiche `config.php` wie die App).
 
 Der Fragenkatalog wurde am 17.12.2026 einmalig vollständig gegen das PDF der Bundesnetzagentur abgeglichen: alle 261 Fragen und 1.044 Antworten stimmen wörtlich überein, Antwort A ist jeweils die erste im Original.
 
@@ -130,6 +132,11 @@ Workflow `Test und Deploy`:
 | `DB_PORT` | `3306` (optional) |
 
 **Grenzen:** Der Upload ersetzt die Dateien direkt in der laufenden Anwendung; für wenige Sekunden können alte und neue Dateien gemischt sein. Ein Rollback erfolgt durch Zurücksetzen des Commits und erneuten Deploy. Migrationen werden nur vorwärts angewendet.
+
+## Bewusste Entscheidungen
+
+- **NEW-05 – accepted by design:** Das Zeitlimit der Prüfungssimulation wird nur im Browser durchgesetzt, und die richtigen Antworten sind im Browser vorhanden. Der BZF-Trainer ist ein Lernwerkzeug, kein manipulationssicheres Prüfungssystem.
+- Keine Repository-Lizenz.
 
 ## Datenschutz
 

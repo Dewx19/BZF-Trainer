@@ -52,6 +52,21 @@ final class Client {
     public function login(string $u, string $p): array { $this->get('login.php'); return $this->form('login.php', ['username' => $u, 'password' => $p]); }
     public function init(): array { $r = $this->get('api.php?a=init'); if (isset($r['json']['csrf'])) $this->csrf = $r['json']['csrf']; return $r; }
 }
+/** Direkter DB-Zugriff (nur für Zeitsprünge im Test): nutzt dieselbe config.php wie die App. */
+function testdb(): PDO {
+    static $pdo = null;
+    if ($pdo) return $pdo;
+    $c = require __DIR__ . '/../site/includes/config.php';
+    $pdo = new PDO(sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['db_host'], $c['db_port'] ?? 3306, $c['db_name']),
+        $c['db_user'], $c['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $pdo->exec("SET time_zone = '+00:00'");
+    return $pdo;
+}
+/** Simuliert, dass die Wiederholung einer Frage fällig geworden ist. */
+function make_due(string $user, int $n): void {
+    testdb()->prepare('UPDATE progress p JOIN users u ON u.id = p.user_id SET p.due_at = UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE u.username = ? AND p.question_id = ?')
+        ->execute([$user, $n]);
+}
 function uuid(): string { $b = random_bytes(16); $b[6] = chr(ord($b[6]) & 0x0f | 0x40); $b[8] = chr(ord($b[8]) & 0x3f | 0x80); return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($b), 4)); }
 
 // ---------------------------------------------------------------------------
@@ -126,12 +141,41 @@ ok($r['code'] === 200 && ($r['json']['progress']['5']['b'] ?? null) === 1, 'rich
 $r = $a->api('answers', ['items' => [['id' => $ev, 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]]);
 ok($r['code'] === 200 && in_array($ev, $r['json']['saved'] ?? [], true), 'wiederholte Übertragung wird bestätigt');
 ok(($r['json']['progress']['5']['b'] ?? null) === 1 && ($r['json']['progress']['5']['c'] ?? null) === 1, 'wiederholte Übertragung zählt nicht doppelt');
-$r = $a->api('answers', ['items' => [
-    ['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'practice'],
-    ['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'cards']]]);
-ok(($r['json']['progress']['5']['b'] ?? null) === 3, 'drei verschiedene richtige Antworten → Stufe 3 (sicher)');
+$ans = fn(int $n, string $c, string $mode = 'practice') => $a->api('answers', ['items' => [['id' => uuid(), 'n' => $n, 'chosen' => $c, 'mode' => $mode]]])['json']['progress'][(string)$n] ?? [];
+
+section('Spaced Repetition');
+$p1 = $ans(5, 'A');   // erste Antwort wurde oben schon gegeben (Stufe 1) – jetzt vorzeitig wiederholt
+$d1 = $p1['d'] ?? 0;
+ok(($p1['b'] ?? null) === 1, 'vorzeitig wiederholt (nicht fällig) → Stufe bleibt 1');
+ok($d1 > time() + 500 && $d1 <= time() + 610, 'Stufe 1 → nächste Wiederholung nach 10 Minuten');
+make_due($ADMIN, 5);
+$p2 = $ans(5, 'A', 'cards');
+ok(($p2['b'] ?? null) === 2 && abs(($p2['d'] ?? 0) - (time() + 86400)) < 15, 'fällig und richtig → Stufe 2, nächste Wiederholung nach 1 Tag');
+make_due($ADMIN, 5);
+$p3 = $ans(5, 'A');
+ok(($p3['b'] ?? null) === 3 && abs(($p3['d'] ?? 0) - (time() + 3 * 86400)) < 15, 'Stufe 3 (sicher) → nach 3 Tagen');
+make_due($ADMIN, 5); $ans(5, 'A'); make_due($ADMIN, 5); $ans(5, 'A'); make_due($ADMIN, 5);
+$p5 = $ans(5, 'A');
+ok(($p5['b'] ?? null) === 5 && abs(($p5['d'] ?? 0) - (time() + 14 * 86400)) < 15, 'Stufe 5 → nach 14 Tagen (Höchststufe)');
+make_due($ADMIN, 5);
+ok(($ans(5, 'A')['b'] ?? null) === 5, 'Stufe 5 bleibt Höchststufe');
+$init = $a->init()['json'];
+ok(abs(($init['now'] ?? 0) - time()) < 5 && ($init['intervals'] ?? []) === [0, 600, 86400, 259200, 604800, 1209600], 'API liefert Serverzeit und Abstände');
 $r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'C', 'mode' => 'practice']]]);
 ok(($r['json']['progress']['5']['b'] ?? null) === 0 && ($r['json']['progress']['5']['w'] ?? null) === true, 'falsche Antwort → zurück auf Stufe 0, als falsch markiert');
+ok(($r['json']['progress']['5']['d'] ?? PHP_INT_MAX) <= time() + 1, 'falsche Antwort → sofort wieder fällig');
+$r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]]);
+ok(($r['json']['progress']['5']['b'] ?? null) === 1, 'nach Fehler wieder bei Stufe 1 beginnen');
+
+section('Statistik und Verlauf');
+$st = $a->get('api.php?a=stats')['json'];
+ok(($st['modes']['practice']['n'] ?? 0) >= 6 && ($st['modes']['cards']['n'] ?? 0) === 1, 'Statistik getrennt nach Üben und Karteikarten');
+ok(($st['modes']['cards']['c'] ?? null) === 1 && ($st['modes']['practice']['n'] ?? 0) - ($st['modes']['practice']['c'] ?? 0) === 1, 'Trefferzahlen je Lernart stimmen');
+ok(($st['top_wrong'][0]['n'] ?? null) === 5 && ($st['top_wrong'][0]['w'] ?? null) === 1, 'häufigste Fehler enthalten Frage 5');
+ok(($st['days30'] ?? 0) === 1, 'Lerntage der letzten 30 Tage');
+$h = $a->get('api.php?a=history&n=5')['json'];
+ok(count($h['answers'] ?? []) >= 8 && ($h['answers'][0]['ok'] ?? null) === true && ($h['answers'][1]['chosen'] ?? '') === 'C', 'Verlauf je Frage, neueste zuerst, mit gewählter Antwort');
+ok($a->get('api.php?a=history&n=9999')['code'] === 400, 'Verlauf für unbekannte Frage → 400');
 $rej = function (array $item, string $name) use ($a) {
     $item['id'] ??= uuid();
     $r = $a->api('answers', ['items' => [$item]]);
@@ -177,6 +221,8 @@ $s->form('account.php', ['action' => 'password', 'old' => $pw[1] ?? '', 'new' =>
 ok($s->init()['code'] === 200, 'Schüler kann nach Passwortwechsel lernen');
 ok($s->get('admin.php')['code'] === 403, 'Schüler hat keinen Zugriff auf die Benutzerverwaltung');
 ok(($s->get('api.php?a=exams')['json']['exams'] ?? null) === [], 'Schüler sieht keine fremden Prüfungen');
+ok((array)($s->get('api.php?a=stats')['json']['modes'] ?? ['x']) === [] && ($s->get('api.php?a=history&n=5')['json']['answers'] ?? null) === [],
+   'Schüler sieht keine fremde Statistik und keinen fremden Verlauf');
 
 // ---------------------------------------------------------------------------
 section('Session-Invalidierung');

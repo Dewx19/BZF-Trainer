@@ -26,13 +26,15 @@ page_head('BZF Prüfungstrainer', $user);
     <div class="bar">
       <select id="topicU" aria-label="Themenbereich"></select>
       <select id="filtU" aria-label="Auswahl">
+        <option value="plan">Lernplan: fällige und neue Fragen</option>
         <option value="all">Alle Fragen dieses Bereichs</option>
         <option value="weak">Nur noch nicht sichere</option>
         <option value="wrong">Nur zuletzt falsch beantwortete</option>
       </select>
     </div>
+    <p class="plan" id="planU" aria-live="polite"></p>
     <div class="card" id="cardU"></div>
-    <p class="hint">Tasten: 1–4 wählen, Enter = weiter. Eine Frage gilt als sicher, wenn du sie dreimal hintereinander richtig beantwortet hast.</p>
+    <p class="hint">Tasten: 1–4 wählen, Enter = weiter. Jede richtige Antwort zur fälligen Zeit hebt eine Frage eine Stufe höher; danach kommt sie erst nach 10 Minuten, 1, 3, 7 und 14 Tagen wieder. Ab Stufe 3 gilt sie als sicher. Eine falsche Antwort setzt sie auf Stufe 0 zurück.</p>
   </section>
 
   <section id="v-karten" class="hide">
@@ -46,12 +48,19 @@ page_head('BZF Prüfungstrainer', $user);
   </section>
 
   <section id="v-stand" class="hide">
+    <div class="ready" id="ready"></div>
     <div class="stats" id="stats"></div>
     <h2>Nach Themenbereich</h2>
     <div class="legend"><span><i class="lg-s"></i>sicher</span><span><i class="lg-l"></i>im Lernen</span><span><i class="lg-w"></i>zuletzt falsch</span></div>
     <div class="rows" id="rows"></div>
-    <h2>Letzte Probeprüfungen</h2>
-    <div id="exams" class="exams"><p class="muted">Noch keine Probeprüfung abgelegt.</p></div>
+    <h2>Wiederholungen der nächsten 7 Tage</h2>
+    <div id="forecast" class="forecast"></div>
+    <h2>Trefferquote nach Lernart</h2>
+    <div id="modes" class="modes"></div>
+    <h2>Häufigste Fehler</h2>
+    <div id="topwrong"><p class="muted">Noch keine Fehler – oder noch nichts geübt.</p></div>
+    <h2>Letzte Prüfungen</h2>
+    <div id="exams" class="exams"><p class="muted">Noch keine Prüfung abgelegt.</p></div>
   </section>
 
   <section id="v-katalog" class="hide">
@@ -60,6 +69,6 @@ page_head('BZF Prüfungstrainer', $user);
     <div id="list"></div>
   </section>
 </main>
-<script src="assets/queue.js?v=3"></script>
-<script src="assets/app.js?v=3"></script>
+<script src="assets/queue.js?v=4"></script>
+<script src="assets/app.js?v=4"></script>
 <?php page_foot();

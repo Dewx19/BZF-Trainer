@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3 – 17.12.2026
+
+Re-Audit P3.
+
+### Neu
+- **Spaced Repetition:** Lernplan mit fälligen Wiederholungen und neuen Fragen; Abstände 10 Minuten, 1, 3, 7, 14 Tage; Aufstieg nur bei fälliger Wiederholung, Fehler → Stufe 0 (Migration 004, bestehende Lernstände werden umgerechnet)
+- **Prüfungsbereitschaft** aus drei nachvollziehbaren Kriterien (Katalog gefestigt, offene Fehler, letzte Simulationen)
+- Vorschau der Wiederholungen für die nächsten 7 Tage
+- **Trefferquote getrennt nach Lernart** (Üben, Prüfungen, Karteikarten), gesamt und 30 Tage, Lerntage
+- **Häufigste Fehler** mit Sprung in den Katalog
+- **Verlauf je Frage** im Katalog (Datum, Lernart, gewählte falsche Antwort, nicht gewertete Antworten vor einem Reset); Suche `#12`
+- Fünf Lernstufen in der Anzeige statt drei
+
+### Betrieb
+- Produktion auf PHP 8.4 umgestellt; CI-Matrix: PHP 8.4 + MariaDB 10.11 (wie produktiv, mit Browser-Tests), PHP 8.3 + MySQL 8.4, PHP 8.5 + MariaDB 11.8
+- Tests: 92 Funktions-, 22 Browser-, 10 Upgrade-Prüfungen
+
+
 ## 1.2 – 17.12.2026
 
 Umsetzung des Re-Audits vom 17.12.2026 (P1 und P2).
@@ -23,8 +41,8 @@ Umsetzung des Re-Audits vom 17.12.2026 (P1 und P2).
 - Fragenkatalog einmalig vollständig gegen das BNetzA-PDF abgeglichen
 - `actions/checkout@v5`
 
-### Bewusst offen
-- Prüfungszeit wird nur im Browser durchgesetzt (NEW-05): Der Trainer ist kein manipulationssicheres Prüfungssystem.
+### Accepted by design
+- NEW-05: Prüfungszeit wird nur im Browser durchgesetzt – der Trainer ist kein manipulationssicheres Prüfungssystem.
 
 ## 1.1 – 17.12.2026
 

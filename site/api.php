@@ -16,6 +16,10 @@ const OFFICIAL_COUNT = 100;    // Prüfungssimulation: 100 Fragen
 const OFFICIAL_PASS  = 75;     // bestanden ab 75 richtigen Antworten
 const OFFICIAL_SECONDS = 3600; // 60 Minuten
 
+// Wiederholungsabstände je Stufe in Sekunden (Stufe 0 = sofort fällig). Muss zu INTERVALS in app.js passen.
+const INTERVALS = [0, 600, 86400, 3 * 86400, 7 * 86400, 14 * 86400];
+const INTERVAL_SQL = 'CASE box WHEN 0 THEN 0 WHEN 1 THEN 600 WHEN 2 THEN 86400 WHEN 3 THEN 259200 WHEN 4 THEN 604800 ELSE 1209600 END';
+
 /** Aktuelle Lernstand-Version des Benutzers (wird beim Zurücksetzen erhöht). */
 function progress_version(PDO $pdo, int $uid): int
 {
@@ -27,7 +31,7 @@ function progress_version(PDO $pdo, int $uid): int
 function progress_rows(PDO $pdo, int $uid, ?array $only = null): array
 {
     if ($only === []) return [];
-    $sql = 'SELECT question_id, box, last_wrong, seen_count FROM progress WHERE user_id = ?';
+    $sql = 'SELECT question_id, box, last_wrong, seen_count, UNIX_TIMESTAMP(due_at) AS due FROM progress WHERE user_id = ?';
     $args = [$uid];
     if ($only !== null) {
         $sql .= ' AND question_id IN (' . implode(',', array_fill(0, count($only), '?')) . ')';
@@ -36,9 +40,10 @@ function progress_rows(PDO $pdo, int $uid, ?array $only = null): array
     $st = $pdo->prepare($sql);
     $st->execute($args);
     $out = [];
-    foreach ($st as $r) $out[$r['question_id']] = ['b' => (int)$r['box'], 'w' => (bool)$r['last_wrong'], 'c' => (int)$r['seen_count']];
+    foreach ($st as $r) $out[$r['question_id']] = ['b' => (int)$r['box'], 'w' => (bool)$r['last_wrong'], 'c' => (int)$r['seen_count'],
+        'd' => $r['due'] === null ? null : (int)$r['due']];
     // Fragen ohne Eintrag (z. B. nach Reset) ausdrücklich als "neu" melden, damit der Browser alte Werte verwirft
-    if ($only !== null) foreach ($only as $n) $out[$n] ??= ['b' => 0, 'w' => false, 'c' => 0];
+    if ($only !== null) foreach ($only as $n) $out[$n] ??= ['b' => 0, 'w' => false, 'c' => 0, 'd' => null];
     return $out;
 }
 
@@ -58,11 +63,18 @@ function record(PDO $pdo, int $uid, int $n, ?string $chosen, string $mode, ?int 
         throw $e;
     }
     if (!$apply) return true;
-    $pdo->prepare('INSERT INTO progress (user_id, question_id, box, last_wrong, seen_count, correct_count, wrong_count)
-        VALUES (?, ?, ?, ?, 1, ?, ?)
-        ON DUPLICATE KEY UPDATE box = IF(?, LEAST(box + 1, 5), 0), last_wrong = ?,
+    // Spaced Repetition: Richtig und fällig → eine Stufe höher, nächster Termin nach dem Abstand der neuen Stufe.
+    // Richtig, aber vorzeitig wiederholt → Stufe und Termin bleiben. Falsch → Stufe 0, sofort wieder fällig.
+    // Die Zuweisungen laufen von links nach rechts: due_at prüft noch den alten Termin und nutzt die neue Stufe.
+    $pdo->prepare('INSERT INTO progress (user_id, question_id, box, last_wrong, seen_count, correct_count, wrong_count, last_reviewed_at, due_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() + INTERVAL ? SECOND)
+        ON DUPLICATE KEY UPDATE
+          box = IF(?, IF(due_at IS NULL OR due_at <= UTC_TIMESTAMP(), LEAST(box + 1, 5), box), 0),
+          due_at = IF(? AND due_at > UTC_TIMESTAMP(), due_at, UTC_TIMESTAMP() + INTERVAL (' . INTERVAL_SQL . ') SECOND),
+          last_wrong = ?, last_reviewed_at = UTC_TIMESTAMP(),
           seen_count = seen_count + 1, correct_count = correct_count + ?, wrong_count = wrong_count + ?')
-        ->execute([$uid, $n, $ok, 1 - $ok, $ok, 1 - $ok, $ok, 1 - $ok, $ok, 1 - $ok]);
+        ->execute([$uid, $n, $ok, 1 - $ok, $ok, 1 - $ok, INTERVALS[$ok],
+                   $ok, $ok, 1 - $ok, $ok, 1 - $ok]);
     return true;
 }
 
@@ -89,13 +101,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'topics'    => $topics,
             'progress'  => (object)progress_rows($pdo, $uid),
             'pv'        => progress_version($pdo, $uid),
+            'now'       => time(),
+            'intervals' => INTERVALS,
             'official'  => ['count' => OFFICIAL_COUNT, 'pass' => OFFICIAL_PASS, 'seconds' => OFFICIAL_SECONDS],
             'csrf'      => csrf_token(),
         ]);
     }
     // Aktueller Lernstand (und frischer CSRF-Token), z. B. nach doppelter Prüfungsabgabe oder abgelaufenem Token
     if ($a === 'progress') {
-        json_out(['progress' => (object)progress_rows($pdo, $uid), 'pv' => progress_version($pdo, $uid), 'csrf' => csrf_token()]);
+        json_out(['progress' => (object)progress_rows($pdo, $uid), 'pv' => progress_version($pdo, $uid), 'now' => time(), 'csrf' => csrf_token()]);
+    }
+    // Statistik: Trefferquote getrennt nach Modus (gesamt und letzte 30 Tage), häufigste Fehler
+    if ($a === 'stats') {
+        $st = $pdo->prepare("SELECT mode, COUNT(*) AS n, SUM(correct) AS c,
+              SUM(answered_at > UTC_TIMESTAMP() - INTERVAL 30 DAY) AS n30,
+              SUM(correct AND answered_at > UTC_TIMESTAMP() - INTERVAL 30 DAY) AS c30
+            FROM answers WHERE user_id = ? GROUP BY mode");
+        $st->execute([$uid]);
+        $modes = [];
+        foreach ($st as $r) $modes[$r['mode']] = ['n' => (int)$r['n'], 'c' => (int)$r['c'], 'n30' => (int)$r['n30'], 'c30' => (int)$r['c30']];
+        $st = $pdo->prepare('SELECT question_id AS n, wrong_count AS w, seen_count AS s FROM progress
+            WHERE user_id = ? AND wrong_count > 0 ORDER BY wrong_count DESC, wrong_count / seen_count DESC LIMIT 10');
+        $st->execute([$uid]);
+        $top = array_map(fn($r) => ['n' => (int)$r['n'], 'w' => (int)$r['w'], 's' => (int)$r['s']], $st->fetchAll());
+        $st = $pdo->prepare('SELECT COUNT(DISTINCT DATE(answered_at)) FROM answers WHERE user_id = ? AND answered_at > UTC_TIMESTAMP() - INTERVAL 30 DAY');
+        $st->execute([$uid]);
+        json_out(['modes' => (object)$modes, 'top_wrong' => $top, 'days30' => (int)$st->fetchColumn()]);
+    }
+    // Verlauf einer Frage: die letzten 20 eigenen Antworten
+    if ($a === 'history') {
+        $n = filter_var($_GET['n'] ?? null, FILTER_VALIDATE_INT);
+        if (!$n || !isset(question_ids($pdo)[$n])) json_out(['error' => 'input'], 400);
+        $st = $pdo->prepare('SELECT chosen, correct, mode, applied, answered_at FROM answers
+            WHERE user_id = ? AND question_id = ? ORDER BY answered_at DESC, id DESC LIMIT 20');
+        $st->execute([$uid, $n]);
+        json_out(['n' => $n, 'answers' => array_map(fn($r) => [
+            'chosen' => $r['chosen'], 'ok' => (bool)$r['correct'], 'mode' => $r['mode'], 'applied' => (bool)$r['applied'],
+            'at' => gmdate('c', strtotime($r['answered_at'] . ' UTC'))], $st->fetchAll())]);
     }
     if ($a === 'exams') {
         $st = $pdo->prepare('SELECT id, kind, total, correct, passed, duration_s, finished_at FROM exams WHERE user_id = ? ORDER BY finished_at DESC, id DESC LIMIT 20');

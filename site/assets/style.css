@@ -66,7 +66,7 @@ select,input[type=search],.form input{background:var(--card);border:1px solid va
 .btn.warn,.mini.warn{background:var(--bad);color:#fff;border-color:var(--bad)}
 .sym{display:block;width:84px;margin:-6px 0 14px}
 .hint{color:var(--mute);font-size:14px;margin-top:14px}
-.dots{display:flex;gap:4px}.dots i{width:10px;height:10px;border-radius:50%;background:var(--line)}.dots i.on{background:var(--ok)}
+.dots{display:flex;gap:4px;align-items:center}.dots i{width:10px;height:10px;border-radius:50%;background:var(--line)}.dots i.on{background:var(--ok)}.dots i.sure{margin-right:4px}
 .ans{background:color-mix(in srgb,var(--ok) 12%,var(--card));border-left:4px solid var(--ok);padding:12px 14px;border-radius:8px;margin-top:6px}
 .sync{margin:0 0 10px;font-size:14px;min-height:0}.sync.bad{color:var(--bad);font-weight:700}
 
@@ -144,3 +144,45 @@ th{font-size:14px;color:var(--mute);font-weight:400}
 .verdict{font-size:clamp(26px,4vw,36px);font-weight:700;margin:0 0 4px}
 .verdict.pass{color:var(--ok)}.verdict.fail{color:var(--bad)}
 .verdict span{font-size:15px;font-weight:400;color:var(--mute)}
+
+/* Lernplan */
+.plan{margin:-6px 0 10px;font-size:14px;color:var(--mute);min-height:1em}
+
+/* Prüfungsbereitschaft */
+.ready{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(16px,2.5vw,24px);margin-bottom:16px}
+.ready-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.ready-head strong{font-size:clamp(24px,3.6vw,32px);line-height:1.1}
+.ready-head.go strong{color:var(--ok)}.ready-head.near strong{color:var(--sky)}.ready-head.no strong{color:var(--mag)}
+.ready-head span{color:var(--mute)}
+.crit{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.ci{background:var(--soft);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}
+.ci .ct{font-size:14px;color:var(--mute)}.ci.ok .ct{color:var(--ok);font-weight:700}
+.ci strong{font-size:22px}
+.ci .cg{font-size:13px;color:var(--mute)}
+.ci .track{margin-top:4px}
+.ready .hint{margin:10px 0 0}
+
+/* Vorschau Wiederholungen */
+.forecast{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;align-items:end;max-width:560px}
+.fc{display:flex;flex-direction:column;align-items:center;gap:4px}
+.fcb{height:80px;width:100%;max-width:44px;background:var(--soft);border-radius:6px;display:flex;align-items:flex-end;overflow:hidden}
+.fcb i{display:block;width:100%;background:var(--sky);border-radius:6px 6px 0 0}
+.fcn{font-family:"B612 Mono",monospace;font-size:14px}.fcd{font-size:13px;color:var(--mute)}
+
+/* Häufigste Fehler */
+#topwrong{display:grid;gap:6px}
+.tw{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;align-items:baseline;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px}
+.tw:hover{border-color:var(--sky)}
+.twq{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.twc{font-weight:700;font-size:14px}
+.tw .hint{margin:0}
+@media(max-width:560px){.tw{grid-template-columns:auto minmax(0,1fr)}.twc,.tw .hint{grid-column:2}}
+
+/* Katalog: eigener Stand und Verlauf */
+.kmeta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.kmeta .hint{margin:0}
+.hist-list{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:4px;font-size:14px}
+.hist-list li{display:flex;gap:8px;flex-wrap:wrap}
+.hist-list li span{color:var(--mute)}
+.hist-list em{font-style:normal}
+.modes{display:grid;gap:12px}

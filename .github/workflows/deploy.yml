@@ -21,19 +21,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # wie die Produktivumgebung (laut migrate.php im Deploy-Log)
-          - php: '8.2'
+          # wie die Produktivumgebung (laut migrate.php im Deploy-Log), inkl. Browser-Tests
+          - php: '8.4'
             db: mariadb:10.11
             health: healthcheck.sh --connect --innodb_initialized
-            browser: false
+            browser: true
           - php: '8.3'
             db: mysql:8.4
             health: mysqladmin ping -h 127.0.0.1 -proot
             browser: false
-          - php: '8.4'
+          - php: '8.5'
             db: mariadb:11.8
             health: healthcheck.sh --connect --innodb_initialized
-            browser: true
+            browser: false
     services:
       db:
         image: ${{ matrix.db }}

@@ -38,6 +38,7 @@ ok "$(sql "SELECT box FROM progress WHERE user_id=$uid AND question_id=10")" 2 "
 ok "$(sql "SELECT CONCAT(total,'/',correct,'/',kind) FROM exams WHERE user_id=$uid")" "30/20/custom" "bestehende Prüfung erhalten (Art: frei)"
 ok "$(sql "SELECT CONCAT(session_version,'/',progress_version) FROM users WHERE id=$uid")" "1/1" "neue Spalten mit Standardwerten"
 ok "$(sql "SELECT applied FROM answers WHERE user_id=$uid")" 1 "bestehende Antworten gelten als angewendet"
+ok "$(sql "SELECT TIMESTAMPDIFF(HOUR, updated_at, due_at) BETWEEN 23 AND 25 FROM progress WHERE user_id=$uid AND question_id=10")" 1 "Fälligkeit bestehender Lernstände aus Stufe abgeleitet (Stufe 2 → 1 Tag)"
 
 echo; echo "Abgebrochene Migration wiederholen"
 # Zustand nach einem Abbruch mitten in 003: erste Spalte schon da, Rest fehlt, nicht als angewendet markiert
