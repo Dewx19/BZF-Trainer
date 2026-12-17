@@ -62,16 +62,17 @@ jobs:
       - name: lftp installieren
         run: sudo apt-get update -q && sudo apt-get install -y -q lftp
 
-      - name: Upload
+      - name: Upload (FTP, mit TLS wenn der Server es anbietet)
         env:
           HOST: ${{ secrets.SFTP_HOST }}
           USER: ${{ secrets.SFTP_USER }}
           PASS: ${{ secrets.SFTP_PASS }}
           DIR: ${{ vars.SFTP_DIR }}
-          PORT: ${{ vars.SFTP_PORT || '22' }}
+          PORT: ${{ vars.FTP_PORT || '21' }}
         run: |
-          lftp -u "$USER,$PASS" -p "$PORT" "sftp://$HOST" -e "
-            set sftp:auto-confirm yes;
+          lftp -u "$USER,$PASS" -p "$PORT" "ftp://$HOST" -e "
+            set ftp:ssl-allow yes;
+            set ftp:passive-mode on;
             set net:max-retries 2;
             set net:timeout 30;
             mkdir -p -f $DIR;
