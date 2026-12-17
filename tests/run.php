@@ -1,0 +1,205 @@
+<?php
+declare(strict_types=1);
+/*
+ * Funktionstests für den BZF-Trainer – ohne Composer/PHPUnit.
+ * Läuft gegen eine laufende Instanz (PHP-Server + MySQL/MariaDB):
+ *
+ *   BASE_URL=http://127.0.0.1:8000 MIGRATE_TOKEN=… ADMIN_USER=… ADMIN_PASS=… php tests/run.php
+ *
+ * Erwartet eine leere Datenbank (die Tests legen Admin und Testbenutzer an).
+ */
+
+$BASE  = rtrim(getenv('BASE_URL') ?: 'http://127.0.0.1:8000', '/');
+$TOKEN = getenv('MIGRATE_TOKEN') ?: '';
+$ADMIN = getenv('ADMIN_USER') ?: 'admin';
+$APASS = getenv('ADMIN_PASS') ?: '';
+
+$fails = 0; $count = 0;
+function ok(bool $cond, string $name): void {
+    global $fails, $count; $count++;
+    echo ($cond ? "  ✓ " : "  ✗ ") . $name . PHP_EOL;
+    if (!$cond) $fails++;
+}
+function section(string $s): void { echo PHP_EOL . $s . PHP_EOL; }
+
+/** Minimaler HTTP-Client mit eigenem Cookie-Speicher (= ein Browser). */
+final class Client {
+    private string $jar;
+    public string $csrf = '';
+    public function __construct(private string $base) { $this->jar = tempnam(sys_get_temp_dir(), 'bzfc'); }
+    public function req(string $method, string $path, $body = null, array $headers = []): array {
+        $ch = curl_init($this->base . '/' . ltrim($path, '/'));
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
+            CURLOPT_COOKIEJAR => $this->jar, CURLOPT_COOKIEFILE => $this->jar, CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_HTTPHEADER => $headers, CURLOPT_TIMEOUT => 30,
+        ]);
+        if ($body !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, is_array($body) ? http_build_query($body) : $body);
+        $raw = (string)curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $hs = (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+        curl_close($ch);
+        $head = substr($raw, 0, $hs); $text = substr($raw, $hs);
+        preg_match('/^Location:\s*(\S+)/mi', $head, $m);
+        if (preg_match('/name="csrf" value="([0-9a-f]+)"/', $text, $c)) $this->csrf = $c[1];
+        return ['code' => $code, 'head' => $head, 'body' => $text, 'loc' => $m[1] ?? '', 'json' => json_decode($text, true)];
+    }
+    public function get(string $p): array { return $this->req('GET', $p); }
+    public function form(string $p, array $data): array { return $this->req('POST', $p, $data + ['csrf' => $this->csrf]); }
+    public function api(string $a, array $data, ?string $csrf = null): array {
+        return $this->req('POST', 'api.php?a=' . $a, json_encode($data), ['Content-Type: application/json', 'X-CSRF: ' . ($csrf ?? $this->csrf)]);
+    }
+    public function login(string $u, string $p): array { $this->get('login.php'); return $this->form('login.php', ['username' => $u, 'password' => $p]); }
+    public function init(): array { $r = $this->get('api.php?a=init'); if (isset($r['json']['csrf'])) $this->csrf = $r['json']['csrf']; return $r; }
+}
+function uuid(): string { $b = random_bytes(16); $b[6] = chr(ord($b[6]) & 0x0f | 0x40); $b[8] = chr(ord($b[8]) & 0x3f | 0x80); return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($b), 4)); }
+
+// ---------------------------------------------------------------------------
+section('Fragenkatalog');
+$qs = json_decode((string)file_get_contents(__DIR__ . '/../site/includes/data/questions.json'), true);
+ok(is_array($qs) && count($qs) === 261, '261 Fragen');
+ok(array_column($qs, 'n') === range(1, 261), 'Nummern 1–261 lückenlos und eindeutig');
+ok(count(array_filter($qs, fn($q) => trim($q['q']) !== '' && count($q['a']) === 4 && count(array_filter($q['a'], fn($a) => trim($a) !== '')) === 4)) === 261, 'jede Frage mit Text und vier Antworten');
+// Stichproben gegen den Originalkatalog der BNetzA (2024): richtige Antwort ist immer A
+$ref = [1 => 'ITU', 15 => 'CTR', 29 => 'Missweisender Kurs zur Station', 117 => 'Pflichtmeldepunkt', 143 => 'A 7700',
+        148 => 'A 7600', 153 => '117,975 MHz – 137,000 MHz', 253 => '180°', 256 => 'Nordöstlich der Station', 261 => null];
+foreach ($ref as $n => $a) if ($a !== null) ok($qs[$n - 1]['a'][0] === $a, "Frage $n: richtige Antwort „{$a}“");
+ok(str_starts_with($qs[260]['a'][0], 'Der Auswertung und Anzeige von Satellitensignalen'), 'Frage 261: richtige Antwort');
+ok(hash_file('sha256', __DIR__ . '/../site/includes/data/questions.json') === trim((string)file_get_contents(__DIR__ . '/catalog.sha256')),
+   'Katalogdatei unverändert gegenüber geprüfter Referenz (tests/catalog.sha256)');
+
+// ---------------------------------------------------------------------------
+section('Migration');
+$anon = new Client($BASE);
+ok($anon->req('POST', 'migrate.php', '', ['X-Migrate-Token: falsch'])['code'] === 404, 'falscher Token → 404');
+ok($anon->get('migrate.php')['code'] === 404, 'GET → 404');
+$m = $anon->req('POST', 'migrate.php', '', ['X-Migrate-Token: ' . $TOKEN]);
+ok($m['code'] === 200 && ($m['json']['ok'] ?? false), 'Migration auf leerer Datenbank');
+$m2 = $anon->req('POST', 'migrate.php', '', ['X-Migrate-Token: ' . $TOKEN]);
+ok($m2['code'] === 200 && ($m2['json']['ok'] ?? false), 'zweiter Lauf ohne Fehler (idempotent)');
+ok(!str_contains(implode(' ', $m2['json']['log'] ?? []), 'Admin-Benutzer angelegt'), 'Admin wird nur einmal angelegt');
+
+// ---------------------------------------------------------------------------
+section('Sicherheits-Header und Zugriff ohne Login');
+$r = $anon->get('login.php');
+ok($r['code'] === 200, 'Login-Seite erreichbar');
+ok(stripos($r['head'], 'Cache-Control: no-store') !== false, 'Cache-Control: no-store');
+ok(stripos($r['head'], "base-uri 'none'") !== false && stripos($r['head'], "object-src 'none'") !== false, 'CSP mit base-uri und object-src');
+ok(stripos($r['head'], 'Permissions-Policy') !== false, 'Permissions-Policy gesetzt');
+ok(stripos($r['body'], 'fonts.googleapis') === false, 'keine externen Schriften (Google Fonts)');
+ok($anon->get('api.php?a=init')['code'] === 401, 'API ohne Login → 401');
+ok(str_ends_with($anon->get('app.php')['loc'], 'login.php'), 'Trainer ohne Login → Weiterleitung zum Login');
+ok(str_ends_with($anon->get('admin.php')['loc'], 'login.php'), 'Admin ohne Login → Weiterleitung zum Login');
+
+// ---------------------------------------------------------------------------
+section('Login und erzwungener Passwortwechsel');
+$a = new Client($BASE);
+$r = $a->login($ADMIN, 'falsch');
+ok($r['code'] === 200 && str_contains($r['body'], 'falsch'), 'falsches Passwort abgelehnt');
+$r = $a->form('login.php', ['username' => $ADMIN, 'password' => $APASS]);
+ok(str_ends_with($r['loc'], 'app.php'), 'Login mit Startpasswort');
+ok(str_ends_with($a->get('app.php')['loc'], 'account.php'), 'Trainer gesperrt bis zum Passwortwechsel');
+ok($a->get('api.php?a=init')['code'] === 403, 'API gesperrt bis zum Passwortwechsel');
+$a->get('account.php');
+$r = $a->form('account.php', ['action' => 'password', 'old' => $APASS, 'new' => 'kurz', 'repeat' => 'kurz']);
+ok(str_contains($r['body'], 'mindestens 10 Zeichen'), 'zu kurzes Passwort abgelehnt');
+$ADMIN_PW = 'Admin-Test-Passwort-1';
+$r = $a->form('account.php', ['action' => 'password', 'old' => $APASS, 'new' => $ADMIN_PW, 'repeat' => $ADMIN_PW]);
+ok(str_ends_with($r['loc'], 'app.php'), 'Passwort geändert');
+$i = $a->init();
+ok($i['code'] === 200 && count($i['json']['questions'] ?? []) === 261, 'API liefert 261 Fragen');
+
+// ---------------------------------------------------------------------------
+section('CSRF');
+ok($a->api('answers', ['items' => []], 'falsch')['code'] === 403, 'API-POST mit falschem Token → 403');
+ok($a->req('POST', 'api.php?a=answers', '{}', ['Content-Type: application/json'])['code'] === 403, 'API-POST ohne Token → 403');
+$a->get('account.php'); $tok = $a->csrf; $a->csrf = 'falsch';
+ok($a->form('account.php', ['action' => 'logout_others'])['code'] === 403, 'Formular mit falschem Token → 403');
+$a->csrf = $tok; $a->init();
+
+// ---------------------------------------------------------------------------
+section('Lernstand und Idempotenz');
+$ev = uuid();
+$r = $a->api('answers', ['items' => [['id' => $ev, 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]]);
+ok($r['code'] === 200 && ($r['json']['progress']['5']['b'] ?? null) === 1, 'richtige Antwort → Stufe 1');
+$r = $a->api('answers', ['items' => [['id' => $ev, 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]]);
+ok($r['code'] === 200 && in_array($ev, $r['json']['saved'] ?? [], true), 'wiederholte Übertragung wird bestätigt');
+ok(($r['json']['progress']['5']['b'] ?? null) === 1 && ($r['json']['progress']['5']['c'] ?? null) === 1, 'wiederholte Übertragung zählt nicht doppelt');
+$r = $a->api('answers', ['items' => [
+    ['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'practice'],
+    ['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'cards']]]);
+ok(($r['json']['progress']['5']['b'] ?? null) === 3, 'drei verschiedene richtige Antworten → Stufe 3 (sicher)');
+$r = $a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'C', 'mode' => 'practice']]]);
+ok(($r['json']['progress']['5']['b'] ?? null) === 0 && ($r['json']['progress']['5']['w'] ?? null) === true, 'falsche Antwort → zurück auf Stufe 0, als falsch markiert');
+ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 999, 'chosen' => 'A', 'mode' => 'practice']]])['code'] === 400, 'unbekannte Fragennummer → 400');
+ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'E', 'mode' => 'practice']]])['code'] === 400, 'ungültige Antwort → 400');
+ok($a->api('answers', ['items' => [['id' => 'keine-uuid', 'n' => 5, 'chosen' => 'A', 'mode' => 'practice']]])['code'] === 400, 'ungültige Event-ID → 400');
+ok($a->api('answers', ['items' => [['id' => uuid(), 'n' => 5, 'chosen' => 'A', 'mode' => 'exam']]])['code'] === 400, 'Modus „exam“ nur über Prüfungsabgabe');
+
+// ---------------------------------------------------------------------------
+section('Prüfung');
+$items = fn(int $c, int $correct) => array_map(fn($n) => ['n' => $n, 'chosen' => $n <= $correct ? 'A' : ($n % 2 ? 'B' : null)], range(1, $c));
+ok($a->api('exam', ['id' => uuid(), 'kind' => 'custom', 'items' => [['n' => 1, 'chosen' => 'A'], ['n' => 1, 'chosen' => 'A']]])['code'] === 400, 'doppelte Frage → 400');
+ok($a->api('exam', ['id' => uuid(), 'kind' => 'official', 'items' => $items(99, 99)])['code'] === 400, 'Simulation mit 99 statt 100 Fragen → 400');
+ok($a->api('exam', ['id' => uuid(), 'kind' => 'custom', 'items' => [['n' => 1000, 'chosen' => 'A']]])['code'] === 400, 'unbekannte Frage in Prüfung → 400');
+$id = uuid();
+$r = $a->api('exam', ['id' => $id, 'kind' => 'official', 'started' => (time() - 1800) * 1000, 'items' => $items(100, 74)]);
+ok($r['code'] === 200 && $r['json']['correct'] === 74 && $r['json']['passed'] === false, '74 von 100 → nicht bestanden (unbeantwortet = falsch)');
+$r = $a->api('exam', ['id' => uuid(), 'kind' => 'official', 'items' => $items(100, 75)]);
+ok($r['code'] === 200 && $r['json']['passed'] === true, '75 von 100 → bestanden');
+$r = $a->api('exam', ['id' => $id, 'kind' => 'official', 'items' => $items(100, 100)]);
+ok($r['code'] === 200 && ($r['json']['duplicate'] ?? false) && $r['json']['correct'] === 74, 'erneute Abgabe derselben Prüfung liefert gespeichertes Ergebnis');
+$e = $a->get('api.php?a=exams')['json']['exams'] ?? [];
+ok(count($e) === 2, 'genau zwei Prüfungen gespeichert (keine Doppelabgabe)');
+ok(($e[1]['duration'] ?? 0) >= 1790 && ($e[1]['duration'] ?? 0) <= 1900, 'Prüfungsdauer gespeichert');
+
+// ---------------------------------------------------------------------------
+section('Benutzerverwaltung und Rechte');
+$a->get('admin.php');
+$r = $a->form('admin.php', ['action' => 'create', 'username' => 'schueler', 'display_name' => 'Test Schüler', 'role' => 'user']);
+preg_match('/<code class="pw">([^<]+)<\/code>/', $r['body'], $pw);
+ok(isset($pw[1]) && strlen($pw[1]) >= 12, 'Benutzer angelegt, Startpasswort angezeigt');
+ok(stripos($r['head'], 'no-store') !== false, 'Seite mit Startpasswort wird nicht zwischengespeichert');
+$s = new Client($BASE);
+$s->login('schueler', $pw[1] ?? '');
+$s->get('account.php');
+$SPW = 'Schueler-Passwort-1';
+$s->form('account.php', ['action' => 'password', 'old' => $pw[1] ?? '', 'new' => $SPW, 'repeat' => $SPW]);
+ok($s->init()['code'] === 200, 'Schüler kann nach Passwortwechsel lernen');
+ok($s->get('admin.php')['code'] === 403, 'Schüler hat keinen Zugriff auf die Benutzerverwaltung');
+ok(($s->get('api.php?a=exams')['json']['exams'] ?? null) === [], 'Schüler sieht keine fremden Prüfungen');
+
+// ---------------------------------------------------------------------------
+section('Session-Invalidierung');
+$s2 = new Client($BASE);
+$s2->login('schueler', $SPW);
+ok($s2->init()['code'] === 200, 'zweites Gerät angemeldet');
+$s->get('account.php');
+$s->form('account.php', ['action' => 'password', 'old' => $SPW, 'new' => $SPW . 'x', 'repeat' => $SPW . 'x']);
+ok($s2->get('api.php?a=init')['code'] === 401, 'Passwortwechsel meldet das andere Gerät ab');
+ok($s->init()['code'] === 200, 'eigene Sitzung bleibt nach Passwortwechsel gültig');
+$s3 = new Client($BASE);
+$s3->login('schueler', $SPW . 'x');
+$s->get('account.php'); $s->form('account.php', ['action' => 'logout_others']);
+ok($s3->get('api.php?a=init')['code'] === 401, '„Auf allen anderen Geräten abmelden“ wirkt');
+// Admin setzt Passwort zurück → Schüler-Sitzung endet sofort
+$a->get('admin.php');
+$users = $a->get('admin.php')['body'];
+preg_match_all('/<strong>([^<]+)<\/strong>.*?name="action" value="reset_pw">\s*<input type="hidden" name="id" value="(\d+)"/s', $users, $mm, PREG_SET_ORDER);
+$sid = null; foreach ($mm as $row) if ($row[1] === 'schueler') $sid = $row[2];
+ok($sid !== null, 'Schüler in der Benutzerliste gefunden');
+$a->form('admin.php', ['action' => 'reset_pw', 'id' => $sid]);
+ok($s->get('api.php?a=init')['code'] === 401, 'Passwort-Reset durch Admin beendet alle Sitzungen des Benutzers');
+ok($a->init()['code'] === 200, 'Admin bleibt angemeldet');
+
+// ---------------------------------------------------------------------------
+section('Login-Sperre');
+$x = new Client($BASE);
+for ($k = 0; $k < 5; $k++) $x->login('schueler', 'falsch' . $k);
+$r = $x->login('schueler', 'irgendwas');
+ok(str_contains($r['body'], 'Zu viele Fehlversuche'), 'nach 5 Fehlversuchen von dieser IP gesperrt');
+$r = $x->login($ADMIN, $ADMIN_PW);
+ok(str_ends_with($r['loc'], 'app.php'), 'anderer Benutzer von derselben IP nicht betroffen');
+
+echo PHP_EOL . ($fails ? "FEHLGESCHLAGEN: $fails von $count Tests" : "Alle $count Tests bestanden") . PHP_EOL;
+exit($fails ? 1 : 0);

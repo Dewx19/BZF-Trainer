@@ -31,9 +31,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         else {
             $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
                 ->execute([password_hash($new, PASSWORD_DEFAULT), $user['id']]);
-            session_regenerate_id(true);
+            // Alle anderen Sessions (z. B. ein gestohlenes Cookie) werden ungültig, diese bleibt bestehen
+            bump_session_version((int)$user['id'], true);
             header('Location: ' . ($must ? 'app.php' : 'account.php?ok=pw')); exit;
         }
+    }
+
+    if ($action === 'logout_others') {
+        bump_session_version((int)$user['id'], true);
+        header('Location: account.php?ok=others'); exit;
     }
 
     if ($action === 'reset_progress') {
@@ -44,7 +50,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $ok = $_GET['ok'] ?? '';
 if ($ok === 'name') $msg = 'Anzeigename gespeichert.';
-if ($ok === 'pw') $msg = 'Passwort geändert.';
+if ($ok === 'pw') $msg = 'Passwort geändert. Alle anderen Geräte wurden abgemeldet.';
+if ($ok === 'others') $msg = 'Alle anderen Geräte wurden abgemeldet.';
 if ($ok === 'reset') $msg = 'Lernstand zurückgesetzt.';
 
 $st = db()->prepare('SELECT COUNT(*) AS total, COALESCE(SUM(correct),0) AS correct, MAX(finished_at) AS last FROM exams WHERE user_id = ?');
@@ -90,6 +97,15 @@ page_head('Konto – BZF Prüfungstrainer', $must ? null : $user);
           <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
           <input type="hidden" name="action" value="reset_progress">
           <button class="btn alt" type="submit">Lernstand zurücksetzen</button>
+        </form>
+      </div>
+      <div class="panel">
+        <h2>Sitzungen</h2>
+        <p class="muted">Du wirst nach 60 Minuten ohne Aktivität und spätestens nach 24 Stunden automatisch abgemeldet.</p>
+        <form method="post">
+          <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
+          <input type="hidden" name="action" value="logout_others">
+          <button class="btn alt" type="submit">Auf allen anderen Geräten abmelden</button>
         </form>
       </div>
     </div>

@@ -42,13 +42,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $tempPw = gen_password();
         $pdo->prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?')
             ->execute([password_hash($tempPw, PASSWORD_DEFAULT), $id]);
-        $msg = 'Neues Startpasswort erzeugt.';
+        // Alle bestehenden Sessions dieses Benutzers beenden (z. B. bei kompromittiertem Konto)
+        bump_session_version($id, true);
+        $msg = 'Neues Startpasswort erzeugt, alle Sitzungen des Benutzers beendet.';
     } elseif ($action === 'toggle' && $id > 0) {
         $pdo->prepare('UPDATE users SET active = 1 - active WHERE id = ?')->execute([$id]);
         $msg = 'Status geändert.';
     } elseif ($action === 'role' && $id > 0) {
         $pdo->prepare("UPDATE users SET role = IF(role = 'admin', 'user', 'admin') WHERE id = ?")->execute([$id]);
-        $msg = 'Rolle geändert.';
+        bump_session_version($id, false); // neue Rechte gelten erst nach erneutem Login
+        $msg = 'Rolle geändert, der Benutzer muss sich neu anmelden.';
     } elseif ($action === 'delete' && $id > 0) {
         $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
         $msg = 'Benutzer gelöscht.';

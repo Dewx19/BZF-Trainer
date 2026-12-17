@@ -1,21 +1,80 @@
-name: Deploy via SFTP
+name: Test und Deploy
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: deploy
+  group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: Tests (PHP + MariaDB)
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: bzf_test
+          MARIADB_USER: bzf
+          MARIADB_PASSWORD: bzf-test-pass
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      BASE_URL: http://127.0.0.1:8000
+      MIGRATE_TOKEN: ci-migrate-token-0123456789abcdef
+      ADMIN_USER: admin
+      ADMIN_PASS: CI-Start-Passwort-1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PHP-Version und Erweiterungen
+        run: |
+          php -v
+          for ext in pdo_mysql mbstring curl json; do php -m | grep -qix "$ext" || { echo "::error::PHP-Erweiterung $ext fehlt"; exit 1; }; done
+
+      - name: PHP-Syntax prüfen
+        run: find site tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Testkonfiguration
+        run: |
+          php -r '
+            $c = ["db_host" => "127.0.0.1", "db_port" => 3306, "db_name" => "bzf_test", "db_user" => "bzf", "db_pass" => "bzf-test-pass",
+                  "migrate_token" => getenv("MIGRATE_TOKEN"), "admin_user" => getenv("ADMIN_USER"), "admin_pass" => getenv("ADMIN_PASS"),
+                  "https_only" => false];
+            file_put_contents("site/includes/config.php", "<?php\nreturn " . var_export($c, true) . ";\n");'
+
+      - name: Testserver starten
+        run: |
+          php -S 127.0.0.1:8000 -t site > php-server.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS -o /dev/null "$BASE_URL/login.php" && exit 0; sleep 0.5; done
+          cat php-server.log; exit 1
+
+      - name: Funktionstests
+        run: php tests/run.php
+
+      - name: Server-Log bei Fehlern
+        if: failure()
+        run: cat php-server.log
+
   deploy:
+    name: Deploy per FTPS
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Pflicht-Secrets prüfen
+      - name: Pflicht-Secrets und Variablen prüfen
         env:
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_USER: ${{ secrets.SFTP_USER }}
@@ -26,16 +85,16 @@ jobs:
           DB_PASS: ${{ secrets.DB_PASS }}
           MIGRATE_TOKEN: ${{ secrets.MIGRATE_TOKEN }}
           SFTP_DIR: ${{ vars.SFTP_DIR }}
+          APP_URL: ${{ vars.APP_URL }}
         run: |
           missing=0
-          for v in SFTP_HOST SFTP_USER SFTP_PASS DB_HOST DB_NAME DB_USER DB_PASS MIGRATE_TOKEN SFTP_DIR; do
+          for v in SFTP_HOST SFTP_USER SFTP_PASS DB_HOST DB_NAME DB_USER DB_PASS MIGRATE_TOKEN SFTP_DIR APP_URL; do
             if [ -z "${!v}" ]; then echo "::error::$v fehlt (Settings → Secrets and variables → Actions)"; missing=1; fi
           done
           if [ ${#MIGRATE_TOKEN} -lt 24 ]; then echo "::error::MIGRATE_TOKEN muss mindestens 24 Zeichen haben"; missing=1; fi
+          # Der Migrations-Token darf nie unverschlüsselt übertragen werden
+          case "$APP_URL" in https://*) ;; *) echo "::error::APP_URL muss mit https:// beginnen"; missing=1;; esac
           exit $missing
-
-      - name: PHP-Syntax prüfen
-        run: find site -name '*.php' -print0 | xargs -0 -n1 php -l
 
       - name: config.php aus Secrets erzeugen
         env:
@@ -54,6 +113,7 @@ jobs:
               "db_name" => getenv("DB_NAME"), "db_user" => getenv("DB_USER"), "db_pass" => getenv("DB_PASS"),
               "migrate_token" => getenv("MIGRATE_TOKEN"),
               "admin_user" => getenv("ADMIN_USER") ?: "", "admin_pass" => getenv("ADMIN_PASS") ?: "",
+              "https_only" => true,
             ];
             file_put_contents("site/includes/config.php", "<?php\n// Automatisch beim Deploy erzeugt – nicht bearbeiten.\nreturn " . var_export($c, true) . ";\n");
           '
@@ -91,10 +151,27 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
           MIGRATE_TOKEN: ${{ secrets.MIGRATE_TOKEN }}
         run: |
-          if [ -z "$APP_URL" ]; then
-            echo "::warning::Variable APP_URL fehlt – Migration übersprungen. Bitte APP_URL setzen (z. B. https://example.de/bzf)."
-            exit 0
-          fi
           status=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "X-Migrate-Token: $MIGRATE_TOKEN" "${APP_URL%/}/migrate.php")
           cat resp.json; echo
           test "$status" = "200"
+
+      - name: Health-Check der Live-Seite
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          base="${APP_URL%/}"
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          fail=0
+          check() { if [ "$2" = "$3" ]; then echo "✓ $1 ($2)"; else echo "::error::$1 – erwartet $3, erhalten $2"; fail=1; fi; }
+          check "Login-Seite erreichbar"            "$(code "$base/login.php")" 200
+          check "API ohne Login gesperrt"           "$(code "$base/api.php?a=init")" 401
+          check "migrate.php ohne Token unsichtbar" "$(code "$base/migrate.php")" 404
+          for f in includes/config.php includes/bootstrap.php includes/data/questions.json includes/migrations/001_init.sql; do
+            c=$(code "$base/$f")
+            if [ "$c" = "403" ] || [ "$c" = "404" ]; then echo "✓ $f nicht abrufbar ($c)"; else echo "::error::$f ist von außen abrufbar ($c)!"; fail=1; fi
+          done
+          http_url="http://${base#https://}/login.php"
+          loc=$(curl -s -o /dev/null -w '%{redirect_url}' "$http_url")
+          case "$loc" in https://*) echo "✓ http leitet auf https um";; *) echo "::error::http leitet nicht auf https um ($loc)"; fail=1;; esac
+          curl -sI "$base/login.php" | grep -qi '^cache-control: no-store' && echo "✓ Cache-Control: no-store" || { echo "::error::Cache-Control fehlt"; fail=1; }
+          exit $fail

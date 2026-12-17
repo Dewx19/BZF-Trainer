@@ -4,6 +4,12 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const L = 'ABCD';
+const uuid = () => crypto.randomUUID ? crypto.randomUUID()
+  : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
 
 // Kartensymbole zu Frage 117 und 118
 const SYM = {
@@ -11,13 +17,12 @@ const SYM = {
   118: '<svg class="sym" viewBox="0 0 60 60" role="img" aria-label="Symbol: gestrichelter Kreis mit leerem Dreieck"><circle cx="30" cy="30" r="24" fill="none" stroke="currentColor" stroke-width="5" stroke-dasharray="11 7"/><path d="M30 18l11 20H19z" fill="none" stroke="currentColor" stroke-width="2"/></svg>'
 };
 
-let Q = [], T = [], P = {}, CSRF = '';
+let Q = [], T = [], P = {}, CSRF = '', UID = 0, OFF = { count: 100, pass: 75, seconds: 3600 };
+const byN = {};
 const topicName = q => (T.find(t => t.id === q.t) || {}).name || '';
 const box = n => P[n]?.b || 0;
 
 // ---------- Server ----------
-const queue = [];
-let flushing = false;
 const status = (txt, bad) => { const s = $('sync'); s.textContent = txt; s.classList.toggle('bad', !!bad); };
 
 async function api(a, body) {
@@ -26,36 +31,50 @@ async function api(a, body) {
     : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': CSRF }, body: JSON.stringify(body) });
   if (r.status === 401) { location.href = 'login.php'; throw new Error('login'); }
   if (r.status === 403) { location.href = 'account.php'; throw new Error('forbidden'); }
-  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
   return r.json();
+}
+
+// ---------- Warteschlange (übersteht Neuladen und Browser-Neustart) ----------
+// Jede Antwort hat eine eindeutige ID; der Server zählt jede ID nur einmal.
+const qKey = () => 'bzf-queue-' + UID;
+let queue = [];
+let flushing = false;
+const saveQueue = () => store.set(qKey(), queue.length ? queue : null);
+const pendingFor = n => queue.some(e => e.n === n);
+
+function applyLocal(n, k) {
+  const ok = k === 0, p = P[n] ? { ...P[n] } : { b: 0, w: false, c: 0 };
+  p.c++; if (ok) { p.b = Math.min(5, p.b + 1); p.w = false; } else { p.b = 0; p.w = true; }
+  P[n] = p;
 }
 
 async function flush() {
   if (flushing || !queue.length) return;
   flushing = true;
-  while (queue.length) {
-    const job = queue[0];
-    try {
-      const res = await api(job.a, job.body);
-      if (res.p) P[job.body.n] = res.p;
-      queue.shift();
-      status('');
-    } catch (e) {
-      status('Nicht gespeichert – Verbindung prüfen. Neuer Versuch läuft automatisch.', true);
-      break;
+  try {
+    while (queue.length) {
+      const batch = queue.slice(0, 50);
+      const res = await api('answers', { items: batch });
+      const done = new Set(res.saved);
+      queue = queue.filter(e => !done.has(e.id));
+      saveQueue();
+      // Server ist maßgeblich – aber nur für Fragen ohne noch ausstehende Antworten
+      for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
     }
-  }
-  flushing = false;
+    status('');
+  } catch (e) {
+    status('Nicht gespeichert – Verbindung prüfen. Deine Antworten bleiben in diesem Browser und werden automatisch nachgereicht.', true);
+  } finally { flushing = false; }
 }
 setInterval(flush, 15000);
-addEventListener('beforeunload', e => { if (queue.length) e.preventDefault(); });
+addEventListener('online', flush);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
 
-// Sofort lokal zählen, im Hintergrund speichern
 function rec(n, k, mode) {
-  const ok = k === 0, p = P[n] || { b: 0, w: false, c: 0 };
-  p.c++; if (ok) { p.b = Math.min(5, p.b + 1); p.w = false; } else { p.b = 0; p.w = true; }
-  P[n] = p;
-  queue.push({ a: 'answer', body: { n, chosen: L[k], mode } });
+  applyLocal(n, k);
+  queue.push({ id: uuid(), n, chosen: L[k], mode });
+  saveQueue();
   flush();
 }
 
@@ -107,7 +126,7 @@ function drawK() {
   $('cardK').innerHTML = qHead(q, dots(q.n)) + (open ? `<div class="ans">${esc(q.a[0])}</div>` : '') +
     `<div class="foot">${open ? '<button class="btn alt" id="kn">Nicht gewusst</button><button class="btn" id="ky">Gewusst</button>' : '<span></span><button class="btn mag" id="ko">Antwort aufdecken</button>'}</div>`;
 }
-// Karteikarte: "gewusst" zählt wie A, "nicht gewusst" wie eine falsche Antwort
+// Karteikarte: "gewusst" zählt wie A, "nicht gewusst" wie eine falsche Antwort (in der Statistik als Modus "cards" getrennt)
 const rateK = knew => { rec(K.q.n, knew ? 0 : 1, 'cards'); nextK(); };
 $('cardK').addEventListener('click', e => {
   if (e.target.id === 'ko') { K.open = true; drawK(); $('ky').focus(); }
@@ -115,59 +134,124 @@ $('cardK').addEventListener('click', e => {
 });
 $('topicK').onchange = () => { recent = []; nextK(); };
 
-// ---------- Probeprüfung ----------
-let X = null;
-function startP() {
-  X = null;
-  $('cardP').innerHTML = `<p class="q">Probeprüfung</p><p>Zufällige Fragen aus dem ganzen Katalog, ohne Rückmeldung bis zum Ende – so wie im Prüfungsbogen. Am Schluss siehst du dein Ergebnis und alle Fehler.</p>
-  <div class="bar"><label for="pcount">Anzahl Fragen</label><select id="pcount"><option>20</option><option selected>30</option><option>50</option><option>100</option><option value="261">Alle 261</option></select>
-  <label class="chk"><input type="checkbox" id="pweak"> bevorzugt unsichere Fragen</label></div>
-  <div class="foot"><span></span><button class="btn mag" id="pgo">Prüfung starten</button></div>`;
+// ---------- Prüfung ----------
+// Zustände: running → submitting → done | failed (failed → submitting bei erneutem Versuch)
+const xKey = () => 'bzf-exam-' + UID;
+let X = null, tick = null;
+const saveX = () => store.set(xKey(), X && (X.state === 'running' || X.state === 'failed') ? X : null);
+const fmtTime = s => { s = Math.max(0, Math.round(s)); return `${String(s / 60 | 0).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const left = () => X.deadline ? (X.deadline - Date.now()) / 1000 : null;
+
+function startScreen() {
+  X = null; clearInterval(tick);
+  $('cardP').innerHTML = `<div class="choose">
+    <div class="opt-card">
+      <p class="q">Prüfungssimulation</p>
+      <p>${OFF.count} zufällige Fragen, ${OFF.seconds / 60} Minuten, bestanden ab ${OFF.pass} richtigen Antworten. Unbeantwortete Fragen zählen als falsch. Ergebnis erst nach der Abgabe.</p>
+      <button class="btn mag" id="pOff">Simulation starten</button>
+    </div>
+    <div class="opt-card">
+      <p class="q">Freier Test</p>
+      <p>Beliebig viele Fragen, ohne Zeitlimit.</p>
+      <div class="bar"><label for="pcount">Anzahl</label><select id="pcount"><option>20</option><option selected>30</option><option>50</option><option>100</option><option value="261">Alle 261</option></select></div>
+      <label class="chk"><input type="checkbox" id="pweak"> bevorzugt unsichere Fragen</label>
+      <div class="foot"><span></span><button class="btn" id="pgo">Test starten</button></div>
+    </div>
+  </div>
+  <p class="hint">Format laut verbreiteten Prüfungsbeschreibungen; verbindlich sind die Vorgaben der Bundesnetzagentur am Prüfungstag.</p>`;
 }
+
+function startExam(kind, count, weak) {
+  let src = shuffle(Q);
+  if (weak) src.sort((a, b) => box(a.n) - box(b.n));
+  const qs = shuffle(src.slice(0, count)).map(q => q.n);
+  const now = Date.now();
+  X = { id: uuid(), kind, qs, ord: qs.map(() => shuffle([0, 1, 2, 3])), ans: qs.map(() => null), mark: qs.map(() => false),
+        i: 0, started: now, deadline: kind === 'official' ? now + OFF.seconds * 1000 : null, state: 'running' };
+  saveX(); runExam();
+}
+
+function runExam() {
+  clearInterval(tick);
+  if (X.deadline) tick = setInterval(() => {
+    const s = left();
+    const el = $('ptime'); if (el) { el.textContent = fmtTime(s); el.classList.toggle('low', s < 300); }
+    if (s <= 0 && X.state === 'running') submitExam(true);
+  }, 1000);
+  drawP();
+}
+
 function drawP() {
-  const i = X.i, q = X.qs[i], o = X.ord[i], a = X.ans[i];
-  $('cardP').innerHTML = qHead(q, `<span>${i + 1} / ${X.qs.length}</span>`) + `<div class="opts">${o.map((k, j) => `<button class="opt ${a === k ? 'pick' : ''}" data-k="${k}"><b>${j + 1}</b><span>${esc(q.a[k])}</span></button>`).join('')}</div>
-  <div class="foot"><button class="btn alt" id="pb" ${i ? '' : 'disabled'}>Zurück</button><span class="hint">${X.ans.filter(v => v != null).length} beantwortet</span>${i < X.qs.length - 1 ? '<button class="btn" id="pn">Weiter</button>' : '<button class="btn mag" id="pf">Abgeben</button>'}</div>`;
-}
-async function endP(btn) {
-  btn.disabled = true; btn.textContent = 'Wird gespeichert …';
-  const items = X.qs.map((q, i) => ({ n: q.n, chosen: X.ans[i] == null ? null : L[X.ans[i]] }));
-  let saved = true;
-  try {
-    const res = await api('exam', { items });
-    Object.assign(P, res.progress);
-  } catch (e) {
-    saved = false;
-    X.qs.forEach((q, i) => { const k = X.ans[i]; const p = P[q.n] || { b: 0, w: false, c: 0 }; p.c++; if (k === 0) { p.b = Math.min(5, p.b + 1); p.w = false; } else { p.b = 0; p.w = true; } P[q.n] = p; });
+  if (X.state === 'submitting') { $('cardP').innerHTML = '<p class="q">Prüfung wird gespeichert …</p><p class="muted">Bitte einen Moment warten.</p>'; return; }
+  if (X.state === 'failed') {
+    $('cardP').innerHTML = `<p class="q">Speichern fehlgeschlagen</p><p class="alert">Deine Prüfung konnte nicht an den Server übertragen werden. Deine Antworten sind in diesem Browser gesichert.</p>
+      <div class="foot"><span></span><button class="btn mag" id="pretry">Erneut speichern</button></div>`;
+    return;
   }
-  const wrong = X.qs.map((q, i) => [q, X.ans[i]]).filter(([, a]) => a !== 0);
-  const n = X.qs.length, r = n - wrong.length, pct = Math.round(r / n * 100);
-  $('cardP').innerHTML = `<p class="q">${r} von ${n} richtig (${pct} %)</p>
-  ${saved ? '' : '<p class="alert">Das Ergebnis konnte nicht gespeichert werden. Bitte Verbindung prüfen.</p>'}
+  const i = X.i, q = byN[X.qs[i]], o = X.ord[i], a = X.ans[i];
+  const answered = X.ans.filter(v => v != null).length;
+  const head = `<div class="ehead"><span><strong>${i + 1}</strong> / ${X.qs.length}</span><span>${answered} beantwortet</span>${X.deadline ? `<span class="timer">Restzeit <strong id="ptime">${fmtTime(left())}</strong></span>` : ''}</div>`;
+  const grid = X.kind === 'official' || X.qs.length <= 100
+    ? `<div class="grid" role="navigation" aria-label="Fragenübersicht">${X.qs.map((_, j) => `<button class="g${X.ans[j] != null ? ' a' : ''}${X.mark[j] ? ' m' : ''}${j === i ? ' c' : ''}" data-j="${j}" aria-label="Frage ${j + 1}">${j + 1}</button>`).join('')}</div>
+       <div class="legend small"><span><i class="lg-a"></i>beantwortet</span><span><i class="lg-m"></i>markiert</span><span><i class="lg-c"></i>aktuell</span></div>` : '';
+  $('cardP').innerHTML = head + `<div class="meta"><span><span class="nr">Frage ${q.n}</span></span><button class="mini${X.mark[i] ? ' on' : ''}" id="pmark">${X.mark[i] ? 'Markierung entfernen' : 'Markieren'}</button></div><p class="q">${esc(q.q)}</p>${SYM[q.n] || ''}` +
+    `<div class="opts">${o.map((k, j) => `<button class="opt ${a === k ? 'pick' : ''}" data-k="${k}"><b>${j + 1}</b><span>${esc(q.a[k])}</span></button>`).join('')}</div>
+    <div class="foot"><button class="btn alt" id="pb" ${i ? '' : 'disabled'}>Zurück</button>${i < X.qs.length - 1 ? '<button class="btn" id="pn">Weiter</button>' : '<span></span>'}<button class="btn mag" id="pf">Abgeben</button></div>` + grid;
+}
+
+async function submitExam(timeout) {
+  if (!X || X.state === 'submitting') return;
+  X.state = 'submitting'; clearInterval(tick); drawP();
+  // Eingefrorene Kopie: Die Auswertung nutzt nur diesen Stand
+  const snap = JSON.parse(JSON.stringify(X));
+  const items = snap.qs.map((n, j) => ({ n, chosen: snap.ans[j] == null ? null : L[snap.ans[j]] }));
+  let res;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { res = await api('exam', { id: snap.id, kind: snap.kind, started: snap.started, items }); break; }
+    catch (e) { if (e.status !== 409) { res = null; break; } }
+  }
+  if (!res) { X.state = 'failed'; saveX(); drawP(); return; }
+  for (const [n, p] of Object.entries(res.progress || {})) if (!pendingFor(+n)) P[n] = p;
+  X = null; saveX(); exams = null;
+  showResult(snap, res, timeout);
+}
+
+function showResult(snap, res, timeout) {
+  const n = res.total, r = res.correct, pct = Math.round(r / n * 100);
+  const wrong = snap.qs.map((qn, j) => [byN[qn], snap.ans[j]]).filter(([, a]) => a !== 0);
+  const verdict = snap.kind === 'official'
+    ? `<p class="verdict ${res.passed ? 'pass' : 'fail'}">${res.passed ? 'Bestanden' : 'Nicht bestanden'} <span>(${OFF.pass} richtige nötig)</span></p>` : '';
+  $('cardP').innerHTML = `${timeout ? '<p class="alert info">Die Zeit ist abgelaufen, die Prüfung wurde automatisch abgegeben.</p>' : ''}
+  ${verdict}<p class="q">${r} von ${n} richtig (${pct} %)</p>
   <div class="track big"><div class="s" style="width:${pct}%"></div><div class="w" style="width:${100 - pct}%"></div></div>
-  ${wrong.length ? '<h3>Deine Fehler</h3>' + wrong.map(([q, a]) => `<div class="kq"><h3><span class="nr">${q.n}</span> ${esc(q.q)}</h3><div class="good">✓ ${esc(q.a[0])}</div><div class="bad">✗ ${a != null ? esc(q.a[a]) : 'nicht beantwortet'}</div></div>`).join('') : '<p>Fehlerfrei – stark!</p>'}
-  <div class="foot"><span></span><button class="btn" id="pagain">Neue Probeprüfung</button></div>`;
-  X = null;
-  exams = null;
+  ${wrong.length ? `<h3>Deine Fehler (${wrong.length})</h3>` + wrong.map(([q, a]) => `<div class="kq"><h3><span class="nr">${q.n}</span> ${esc(q.q)}</h3><div class="good">✓ ${esc(q.a[0])}</div><div class="bad">✗ ${a != null ? esc(q.a[a]) : 'nicht beantwortet'}</div></div>`).join('') : '<p>Fehlerfrei – stark!</p>'}
+  <div class="foot"><span></span><button class="btn" id="pagain">Neue Prüfung</button></div>`;
 }
+
+const setAns = k => { if (X?.state !== 'running') return; X.ans[X.i] = k; saveX(); drawP(); };
+const go = i => { if (X?.state !== 'running') return; X.i = Math.max(0, Math.min(X.qs.length - 1, i)); saveX(); drawP(); };
+
 $('cardP').addEventListener('click', e => {
-  const id = e.target.id;
-  if (id === 'pgo') {
-    const c = +$('pcount').value; let src = shuffle(Q);
-    if ($('pweak').checked) src.sort((a, b) => box(a.n) - box(b.n));
-    const qs = shuffle(src.slice(0, c));
-    X = { qs, ord: qs.map(() => shuffle([0, 1, 2, 3])), ans: qs.map(() => null), i: 0 };
-    return drawP();
-  }
-  const b = e.target.closest('.opt'); if (b && X) { X.ans[X.i] = +b.dataset.k; return drawP(); }
-  if (id === 'pn') { X.i++; drawP(); }
-  if (id === 'pb') { X.i--; drawP(); }
+  const t = e.target, id = t.id;
+  if (id === 'pOff') return startExam('official', OFF.count, false);
+  if (id === 'pgo') return startExam('custom', +$('pcount').value, $('pweak').checked);
+  if (id === 'pagain') return startScreen();
+  if (id === 'pretry') { X.state = 'running'; return submitExam(false); }
+  if (!X || X.state !== 'running') return; // während des Speicherns nichts mehr ändern
+  const b = t.closest('.opt'); if (b) return setAns(+b.dataset.k);
+  const g = t.closest('.g'); if (g) return go(+g.dataset.j);
+  if (id === 'pn') return go(X.i + 1);
+  if (id === 'pb') return go(X.i - 1);
+  if (id === 'pmark') { X.mark[X.i] = !X.mark[X.i]; saveX(); return drawP(); }
   if (id === 'pf') {
-    const open = X.ans.filter(v => v == null).length;
-    if (open && !e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = `${open} offen – trotzdem abgeben`; return; }
-    endP(e.target);
+    const open = X.ans.filter(v => v == null).length, marked = X.mark.filter(Boolean).length;
+    if ((open || marked) && !t.dataset.sure) {
+      t.dataset.sure = 1;
+      t.textContent = [open && `${open} offen`, marked && `${marked} markiert`].filter(Boolean).join(', ') + ' – trotzdem abgeben';
+      return;
+    }
+    submitExam(false);
   }
-  if (id === 'pagain') startP();
 });
 
 // ---------- Lernstand ----------
@@ -187,7 +271,9 @@ async function drawS() {
   if (exams.length) {
     $('exams').innerHTML = exams.map(e => {
       const pct = Math.round(e.correct / e.total * 100), d = new Date(e.at);
-      return `<div class="row"><span class="lbl">${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} <span class="hint">· ${e.correct} von ${e.total}</span></span><span class="pct">${pct} %</span><div class="track"><div class="s" style="width:${pct}%"></div><div class="w" style="width:${100 - pct}%"></div></div></div>`;
+      const label = e.kind === 'official' ? `Simulation · <span class="${e.passed ? 'good' : 'bad'}">${e.passed ? 'bestanden' : 'nicht bestanden'}</span>` : 'Freier Test';
+      const dur = e.duration != null ? ` · ${Math.round(e.duration / 60)} min` : '';
+      return `<div class="row"><span class="lbl">${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} <span class="hint">· ${label} · ${e.correct} von ${e.total}${dur}</span></span><span class="pct">${pct} %</span><div class="track"><div class="s" style="width:${pct}%"></div><div class="w" style="width:${100 - pct}%"></div></div></div>`;
     }).join('');
   }
 }
@@ -209,7 +295,7 @@ function show(v) {
   if (v === 'stand') drawS();
   if (v === 'katalog') drawC();
   if (v === 'karten' && !K) nextK();
-  if (v === 'pruefung' && !X && !$('cardP').innerHTML) startP();
+  if (v === 'pruefung' && !X && !$('cardP').innerHTML) startScreen();
   if (location.hash.slice(1) !== v) history.replaceState(null, '', '#' + v);
 }
 $('nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.v); };
@@ -226,23 +312,44 @@ document.addEventListener('keydown', e => {
     if (!K.open && e.key === ' ') { e.preventDefault(); K.open = true; drawK(); }
     else if (K.open && /^[jn]$/i.test(e.key)) rateK(e.key.toLowerCase() === 'j');
   }
-  if (vis('pruefung') && X && /^[1-4]$/.test(e.key)) { X.ans[X.i] = X.ord[X.i][+e.key - 1]; drawP(); }
+  if (vis('pruefung') && X?.state === 'running') {
+    if (/^[1-4]$/.test(e.key)) setAns(X.ord[X.i][+e.key - 1]);
+    else if (e.key === 'ArrowRight') go(X.i + 1);
+    else if (e.key === 'ArrowLeft') go(X.i - 1);
+    else if (e.key.toLowerCase() === 'm') { X.mark[X.i] = !X.mark[X.i]; saveX(); drawP(); }
+  }
 });
 
 // ---------- Start ----------
 (async () => {
   try {
     const d = await api('init');
-    Q = d.questions; T = d.topics; P = d.progress || {}; CSRF = d.csrf;
+    Q = d.questions; T = d.topics; P = d.progress || {}; CSRF = d.csrf; UID = d.user; OFF = d.official || OFF;
   } catch (e) {
     $('loading').textContent = 'Die Fragen konnten nicht geladen werden. Bitte Seite neu laden.';
     return;
   }
+  for (const q of Q) byN[q.n] = q;
   $('loading').remove();
+
+  // Nicht übertragene Antworten aus einer früheren Sitzung nachreichen und lokal anzeigen
+  queue = (store.get(qKey()) || []).filter(e => e && byN[e.n] && e.id);
+  for (const e of queue) applyLocal(e.n, L.indexOf(e.chosen));
+  if (queue.length) { status(`${queue.length} gespeicherte Antworten werden übertragen …`); flush(); }
+
   const opts = `<option value="-1">Alle Themenbereiche (${Q.length})</option>` + T.map(t => `<option value="${t.id}">${esc(t.name)} (${Q.filter(q => q.t === t.id).length})</option>`).join('');
   for (const id of ['topicU', 'topicK', 'topicC']) $(id).innerHTML = opts;
   nextU();
-  const h = location.hash.slice(1);
+
+  // Laufende oder nicht gespeicherte Prüfung fortsetzen
+  const saved = store.get(xKey());
+  let h = location.hash.slice(1);
+  if (saved && Array.isArray(saved.qs) && saved.qs.every(n => byN[n])) {
+    X = saved;
+    if (X.state === 'running' && X.deadline && left() <= 0) { show('pruefung'); return submitExam(true); }
+    if (X.state === 'running') runExam(); else drawP();
+    h = 'pruefung';
+  }
   show(VIEWS.includes(h) ? h : 'ueben');
 })();
 }

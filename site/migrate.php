@@ -20,6 +20,11 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST'
 $log = [];
 try {
     $pdo = db();
+    // Nie zwei Migrationen gleichzeitig (z. B. zwei Deploys kurz nacheinander)
+    if ((int)$pdo->query("SELECT GET_LOCK('bzf_migrate', 30)")->fetchColumn() !== 1) {
+        http_response_code(409);
+        exit('{"ok":false,"error":"Eine andere Migration läuft gerade."}');
+    }
     $pdo->exec('CREATE TABLE IF NOT EXISTS schema_migrations (
         version VARCHAR(100) NOT NULL PRIMARY KEY,
         applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -73,6 +78,10 @@ try {
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();
     http_response_code(500);
-    error_log('BZF migrate: ' . $e->getMessage());
-    echo json_encode(['ok' => false, 'log' => $log, 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+    // Details nur ins Server-Log; nach außen nur eine Referenz zum Nachschlagen
+    $ref = bin2hex(random_bytes(4));
+    error_log("BZF migrate [$ref]: " . $e->getMessage());
+    echo json_encode(['ok' => false, 'log' => $log, 'error' => "Migration fehlgeschlagen, Details im PHP-Fehlerlog unter Referenz $ref"], JSON_UNESCAPED_UNICODE);
+} finally {
+    if (isset($pdo)) $pdo->query("SELECT RELEASE_LOCK('bzf_migrate')");
 }

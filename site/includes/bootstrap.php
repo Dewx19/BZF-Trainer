@@ -10,6 +10,10 @@ if (!is_file($cfgFile)) {
     exit('Konfiguration fehlt (includes/config.php). Bitte über GitHub Actions deployen oder config.example.php kopieren.');
 }
 $CFG = require $cfgFile;
+$CFG += ['https_only' => true, 'db_port' => 3306];
+
+const SESSION_IDLE_SECONDS     = 60 * 60;       // 60 Minuten ohne Aktivität
+const SESSION_ABSOLUTE_SECONDS = 24 * 60 * 60;  // spätestens nach 24 Stunden neu anmelden
 
 const TOPICS = [
     1  => ['Rechtsgrundlagen & Zeugnisse', 1, 11],
@@ -34,7 +38,7 @@ function db(): PDO
     global $CFG;
     if ($pdo === null) {
         $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
-            $CFG['db_host'], (int)($CFG['db_port'] ?? 3306), $CFG['db_name']);
+            $CFG['db_host'], (int)$CFG['db_port'], $CFG['db_name']);
         $pdo = new PDO($dsn, $CFG['db_user'], $CFG['db_pass'], [
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -45,25 +49,68 @@ function db(): PDO
     return $pdo;
 }
 
-function is_https(): bool
+/** Pfad der Anwendung, z. B. "/BZF-Trainer/" – Cookies gelten nur dort. */
+function base_path(): string
 {
-    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    $dir = str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/')));
+    return rtrim($dir, '/') . '/';
 }
 
 function start_session(): void
 {
+    global $CFG;
     if (session_status() === PHP_SESSION_ACTIVE) return;
+    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
     session_name('bzf_sid');
     session_set_cookie_params([
         'lifetime' => 0,
-        'path'     => '/',
-        'secure'   => is_https(),
+        'path'     => base_path(),
+        // Produktion: Cookie nur über HTTPS. Für lokale Tests kann https_only=false gesetzt werden.
+        'secure'   => $CFG['https_only'] ? true : $https,
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
     ini_set('session.use_strict_mode', '1');
+    ini_set('session.gc_maxlifetime', (string)SESSION_IDLE_SECONDS);
     session_start();
+}
+
+/** Nach erfolgreichem Login: neue Session-ID, Zeitstempel und Session-Version setzen. */
+function establish_session(int $uid, int $version): void
+{
+    start_session();
+    session_regenerate_id(true);
+    $_SESSION = [
+        'uid'     => $uid,
+        'ver'     => $version,
+        'created' => time(),
+        'seen'    => time(),
+        'csrf'    => bin2hex(random_bytes(32)),
+    ];
+}
+
+function destroy_session(): void
+{
+    start_session();
+    $_SESSION = [];
+    $p = session_get_cookie_params();
+    setcookie(session_name(), '', ['expires' => time() - 3600, 'path' => $p['path'], 'secure' => $p['secure'], 'httponly' => true, 'samesite' => 'Lax']);
+    session_destroy();
+}
+
+/**
+ * Erhöht die Session-Version eines Benutzers. Damit werden alle anderen Sessions ungültig.
+ * Ist $keepCurrent gesetzt, bleibt die laufende Session (des Benutzers selbst) gültig.
+ */
+function bump_session_version(int $uid, bool $keepCurrent): void
+{
+    db()->prepare('UPDATE users SET session_version = session_version + 1 WHERE id = ?')->execute([$uid]);
+    if ($keepCurrent && (int)($_SESSION['uid'] ?? 0) === $uid) {
+        $st = db()->prepare('SELECT session_version FROM users WHERE id = ?');
+        $st->execute([$uid]);
+        session_regenerate_id(true);
+        $_SESSION['ver'] = (int)$st->fetchColumn();
+    }
 }
 
 function h(?string $s): string
@@ -93,13 +140,22 @@ function current_user(): ?array
     if ($user !== false) return $user;
     start_session();
     $user = null;
-    if (!empty($_SESSION['uid'])) {
-        $st = db()->prepare('SELECT id, username, display_name, role, active, must_change_password FROM users WHERE id = ?');
-        $st->execute([$_SESSION['uid']]);
-        $u = $st->fetch();
-        if ($u && (int)$u['active'] === 1) $user = $u;
-        else { $_SESSION = []; session_destroy(); }
+    if (empty($_SESSION['uid'])) return null;
+
+    $now = time();
+    $expired = ($now - (int)($_SESSION['seen'] ?? 0)) > SESSION_IDLE_SECONDS
+            || ($now - (int)($_SESSION['created'] ?? 0)) > SESSION_ABSOLUTE_SECONDS;
+
+    $st = db()->prepare('SELECT id, username, display_name, role, active, must_change_password, session_version FROM users WHERE id = ?');
+    $st->execute([$_SESSION['uid']]);
+    $u = $st->fetch();
+
+    if ($expired || !$u || (int)$u['active'] !== 1 || (int)$u['session_version'] !== (int)($_SESSION['ver'] ?? -1)) {
+        destroy_session();
+        return null;
     }
+    $_SESSION['seen'] = $now;
+    $user = $u;
     return $user;
 }
 
@@ -128,7 +184,11 @@ function security_headers(): void
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: same-origin');
-    header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'");
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    // Seiten enthalten persönliche Daten (Lernstand, Startpasswörter) – nie zwischenspeichern
+    header('Cache-Control: no-store, max-age=0');
+    header('Pragma: no-cache');
+    header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
 }
 
 function page_head(string $title, ?array $user = null): void
@@ -145,9 +205,7 @@ function page_head(string $title, ?array $user = null): void
     echo '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
        . '<meta name="viewport" content="width=device-width,initial-scale=1">'
        . '<title>' . h($title) . '</title>'
-       . '<link rel="preconnect" href="https://fonts.googleapis.com">'
-       . '<link href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono&display=swap" rel="stylesheet">'
-       . '<link rel="stylesheet" href="assets/style.css?v=1">'
+       . '<link rel="stylesheet" href="assets/style.css?v=2">'
        . '</head><body>'
        . '<header class="top"><div class="wrap topin"><a class="brand" href="app.php">BZF Prüfungstrainer</a>' . $nav . '</div></header>';
 }

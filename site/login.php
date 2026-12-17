@@ -9,22 +9,31 @@ $username = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check($_POST['csrf'] ?? null);
-    $username = trim((string)($_POST['username'] ?? ''));
-    $password = (string)($_POST['password'] ?? '');
+    // Eingaben begrenzen (bcrypt nutzt ohnehin nur 72 Byte; lange Eingaben kosten nur Rechenzeit)
+    $username = mb_substr(trim((string)($_POST['username'] ?? '')), 0, 64);
+    $password = substr((string)($_POST['password'] ?? ''), 0, 1024);
     $ip = client_ip();
     $pdo = db();
 
-    // Sperre: 5 Fehlversuche je Benutzer oder 20 je IP in 15 Minuten
+    // Versuche je Benutzername nacheinander abarbeiten, damit parallele Anfragen die Sperre nicht umgehen
+    $lock = 'bzf_login_' . md5(mb_strtolower($username));
+    $pdo->prepare('SELECT GET_LOCK(?, 10)')->execute([$lock]);
+
+    // Sperren in 15 Minuten:
+    //  - 5 Fehlversuche für diesen Benutzer von dieser IP (Fremde können dich so nicht aussperren)
+    //  - 50 Fehlversuche für diesen Benutzer insgesamt (verteilte Angriffe)
+    //  - 20 Fehlversuche von dieser IP für beliebige Benutzer
     $st = $pdo->prepare('SELECT
-        SUM(username = ?) AS by_user, COUNT(*) AS by_ip_all, SUM(ip = ?) AS by_ip
+        SUM(username = ? AND ip = ?) AS by_user_ip, SUM(username = ?) AS by_user, SUM(ip = ?) AS by_ip
         FROM login_attempts WHERE success = 0 AND attempted_at > UTC_TIMESTAMP() - INTERVAL 15 MINUTE AND (username = ? OR ip = ?)');
-    $st->execute([$username, $ip, $username, $ip]);
+    $st->execute([$username, $ip, $username, $ip, $username, $ip]);
     $c = $st->fetch();
 
-    if ((int)$c['by_user'] >= 5 || (int)$c['by_ip'] >= 20) {
+    if ((int)$c['by_user_ip'] >= 5 || (int)$c['by_user'] >= 50 || (int)$c['by_ip'] >= 20) {
+        $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lock]);
         $error = 'Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.';
     } else {
-        $st = $pdo->prepare('SELECT id, password_hash, active FROM users WHERE username = ?');
+        $st = $pdo->prepare('SELECT id, password_hash, active, session_version FROM users WHERE username = ?');
         $st->execute([$username]);
         $u = $st->fetch();
         // Immer ein Hash prüfen, damit die Antwortzeit nichts über existierende Namen verrät
@@ -32,7 +41,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ok = password_verify($password, $hash) && $u && (int)$u['active'] === 1;
 
         $pdo->prepare('INSERT INTO login_attempts (username, ip, success) VALUES (?,?,?)')
-            ->execute([substr($username, 0, 64), $ip, $ok ? 1 : 0]);
+            ->execute([$username, $ip, $ok ? 1 : 0]);
+        if (!$ok) usleep(random_int(400000, 900000)); // bremst automatisiertes Durchprobieren
+        $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lock]);
 
         if ($ok) {
             if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
@@ -40,10 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([password_hash($password, PASSWORD_DEFAULT), $u['id']]);
             }
             $pdo->prepare('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$u['id']]);
-            start_session();
-            session_regenerate_id(true);
-            $_SESSION['uid'] = (int)$u['id'];
-            $_SESSION['csrf'] = bin2hex(random_bytes(32));
+            establish_session((int)$u['id'], (int)$u['session_version']);
             header('Location: app.php');
             exit;
         }
