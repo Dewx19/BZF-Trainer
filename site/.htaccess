@@ -1,0 +1,14 @@
+DirectoryIndex index.php
+Options -Indexes
+
+# Versteckte Dateien (z. B. .git, .env) nie ausliefern
+<FilesMatch "^\.">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+</FilesMatch>
+
+# HTTPS erzwingen – einkommentieren, sobald das Zertifikat aktiv ist
+# RewriteEngine On
+# RewriteCond %{HTTPS} !=on
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]

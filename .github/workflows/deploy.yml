@@ -1,0 +1,92 @@
+name: Deploy via SFTP
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pflicht-Secrets prüfen
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_PASS: ${{ secrets.SFTP_PASS }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          MIGRATE_TOKEN: ${{ secrets.MIGRATE_TOKEN }}
+          SFTP_DIR: ${{ vars.SFTP_DIR }}
+        run: |
+          missing=0
+          for v in SFTP_HOST SFTP_USER SFTP_PASS DB_HOST DB_NAME DB_USER DB_PASS MIGRATE_TOKEN SFTP_DIR; do
+            if [ -z "${!v}" ]; then echo "::error::$v fehlt (Settings → Secrets and variables → Actions)"; missing=1; fi
+          done
+          if [ ${#MIGRATE_TOKEN} -lt 24 ]; then echo "::error::MIGRATE_TOKEN muss mindestens 24 Zeichen haben"; missing=1; fi
+          exit $missing
+
+      - name: PHP-Syntax prüfen
+        run: find site -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: config.php aus Secrets erzeugen
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ vars.DB_PORT || '3306' }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          MIGRATE_TOKEN: ${{ secrets.MIGRATE_TOKEN }}
+          ADMIN_USER: ${{ secrets.ADMIN_USER }}
+          ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+        run: |
+          php -r '
+            $c = [
+              "db_host" => getenv("DB_HOST"), "db_port" => (int)getenv("DB_PORT"),
+              "db_name" => getenv("DB_NAME"), "db_user" => getenv("DB_USER"), "db_pass" => getenv("DB_PASS"),
+              "migrate_token" => getenv("MIGRATE_TOKEN"),
+              "admin_user" => getenv("ADMIN_USER") ?: "", "admin_pass" => getenv("ADMIN_PASS") ?: "",
+            ];
+            file_put_contents("site/lib/config.php", "<?php\n// Automatisch beim Deploy erzeugt – nicht bearbeiten.\nreturn " . var_export($c, true) . ";\n");
+          '
+          php -l site/lib/config.php
+
+      - name: lftp installieren
+        run: sudo apt-get update -q && sudo apt-get install -y -q lftp
+
+      - name: Upload
+        env:
+          HOST: ${{ secrets.SFTP_HOST }}
+          USER: ${{ secrets.SFTP_USER }}
+          PASS: ${{ secrets.SFTP_PASS }}
+          DIR: ${{ vars.SFTP_DIR }}
+          PORT: ${{ vars.SFTP_PORT || '22' }}
+        run: |
+          lftp -u "$USER,$PASS" -p "$PORT" "sftp://$HOST" -e "
+            set sftp:auto-confirm yes;
+            set net:max-retries 2;
+            set net:timeout 30;
+            mkdir -p -f $DIR;
+            mirror -R --verbose --exclude-glob .DS_Store site/ $DIR;
+            bye"
+
+      - name: Datenbank migrieren
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          MIGRATE_TOKEN: ${{ secrets.MIGRATE_TOKEN }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "::warning::Variable APP_URL fehlt – Migration übersprungen. Bitte APP_URL setzen (z. B. https://example.de/bzf)."
+            exit 0
+          fi
+          status=$(curl -sS -o resp.json -w '%{http_code}' -X POST -H "X-Migrate-Token: $MIGRATE_TOKEN" "${APP_URL%/}/migrate.php")
+          cat resp.json; echo
+          test "$status" = "200"
