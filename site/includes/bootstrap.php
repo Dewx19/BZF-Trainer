@@ -7,7 +7,7 @@ declare(strict_types=1);
 $cfgFile = __DIR__ . '/config.php';
 if (!is_file($cfgFile)) {
     http_response_code(500);
-    exit('Konfiguration fehlt (lib/config.php). Bitte über GitHub Actions deployen oder config.example.php kopieren.');
+    exit('Konfiguration fehlt (includes/config.php). Bitte über GitHub Actions deployen oder config.example.php kopieren.');
 }
 $CFG = require $cfgFile;
 

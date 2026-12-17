@@ -55,14 +55,14 @@ jobs:
               "migrate_token" => getenv("MIGRATE_TOKEN"),
               "admin_user" => getenv("ADMIN_USER") ?: "", "admin_pass" => getenv("ADMIN_PASS") ?: "",
             ];
-            file_put_contents("site/lib/config.php", "<?php\n// Automatisch beim Deploy erzeugt – nicht bearbeiten.\nreturn " . var_export($c, true) . ";\n");
+            file_put_contents("site/includes/config.php", "<?php\n// Automatisch beim Deploy erzeugt – nicht bearbeiten.\nreturn " . var_export($c, true) . ";\n");
           '
-          php -l site/lib/config.php
+          php -l site/includes/config.php
 
       - name: lftp installieren
         run: sudo apt-get update -q && sudo apt-get install -y -q lftp
 
-      - name: Upload (FTP, mit TLS wenn der Server es anbietet)
+      - name: Upload (FTPS)
         env:
           HOST: ${{ secrets.SFTP_HOST }}
           USER: ${{ secrets.SFTP_USER }}

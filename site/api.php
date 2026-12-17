@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__ . '/lib/bootstrap.php';
+require __DIR__ . '/includes/bootstrap.php';
 
 security_headers();
 $user = current_user();

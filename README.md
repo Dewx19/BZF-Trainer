@@ -18,7 +18,7 @@ Erstellt von **Patrick Brandt**.
 
 - PHP 8.1+ (keine Abhängigkeiten, kein Composer)
 - MySQL 5.7+ oder MariaDB 10.3+
-- Läuft auf normalem Webspace (Apache, `.htaccess` schützt `lib/`)
+- Läuft auf normalem Webspace (Apache, `.htaccess` schützt `includes/`)
 
 ```
 site/                 ← wird auf den Webspace hochgeladen
@@ -30,7 +30,7 @@ site/                 ← wird auf den Webspace hochgeladen
   admin.php           Benutzerverwaltung (nur Admins)
   migrate.php         Datenbank-Migration (nur mit Token)
   assets/             CSS und JavaScript
-  lib/
+  includes/
     bootstrap.php     Konfiguration, DB, Session, CSRF, Hilfsfunktionen
     config.php        wird beim Deploy aus den Secrets erzeugt (nicht im Repo)
     migrations/       SQL-Migrationen (001_init.sql …)
@@ -50,11 +50,11 @@ site/                 ← wird auf den Webspace hochgeladen
 | `login_attempts` | Login-Versuche für die Sperre (5 Fehlversuche/15 min je Benutzer) |
 | `schema_migrations` | bereits angewendete Migrationen |
 
-Neue Migrationen als `site/lib/migrations/002_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet.
+Neue Migrationen als `site/includes/migrations/002_….sql` ablegen; sie werden beim nächsten Deploy automatisch angewendet.
 
 ## Deployment (GitHub Actions)
 
-Bei jedem Push auf `main` prüft der Workflow die PHP-Syntax, erzeugt `lib/config.php` aus den Secrets, lädt `site/` per SFTP hoch und ruft danach `migrate.php` auf. Die Migration läuft also **auf dem Webspace selbst** – die Datenbank muss nicht aus dem Internet erreichbar sein (`DB_HOST` ist meist `localhost`).
+Bei jedem Push auf `main` prüft der Workflow die PHP-Syntax, erzeugt `includes/config.php` aus den Secrets, lädt `site/` per SFTP hoch und ruft danach `migrate.php` auf. Die Migration läuft also **auf dem Webspace selbst** – die Datenbank muss nicht aus dem Internet erreichbar sein (`DB_HOST` ist meist `localhost`).
 
 **Repository-Secrets** (Settings → Secrets and variables → Actions → Secrets)
 
@@ -87,7 +87,7 @@ Der erste Admin wird nur angelegt, solange die Benutzertabelle leer ist. Danach 
 ## Lokal testen
 
 ```bash
-cp site/lib/config.example.php site/lib/config.php   # Zugangsdaten eintragen
+cp site/includes/config.example.php site/includes/config.php   # Zugangsdaten eintragen
 php -S localhost:8000 -t site
 curl -X POST -H "X-Migrate-Token: <token>" http://localhost:8000/migrate.php
 ```

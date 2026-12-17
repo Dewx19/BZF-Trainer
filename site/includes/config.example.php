@@ -1,6 +1,6 @@
 <?php
 // Vorlage für lokale Tests. Auf dem Webspace erzeugt der GitHub-Workflow
-// lib/config.php aus den Repository-Secrets. config.php niemals committen.
+// includes/config.php aus den Repository-Secrets. config.php niemals committen.
 return [
     'db_host' => 'localhost',
     'db_port' => 3306,

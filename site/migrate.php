@@ -4,7 +4,7 @@ declare(strict_types=1);
 // Legt Tabellen an, spielt den Fragenkatalog ein und erzeugt den ersten Admin.
 // Mehrfaches Ausführen ist unbedenklich.
 
-require __DIR__ . '/lib/bootstrap.php';
+require __DIR__ . '/includes/bootstrap.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -26,7 +26,7 @@ try {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 
     $done = $pdo->query('SELECT version FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN);
-    $files = glob(__DIR__ . '/lib/migrations/*.sql');
+    $files = glob(__DIR__ . '/includes/migrations/*.sql');
     sort($files);
     foreach ($files as $f) {
         $v = basename($f, '.sql');
@@ -45,7 +45,7 @@ try {
         ON DUPLICATE KEY UPDATE name=VALUES(name), first_no=VALUES(first_no), last_no=VALUES(last_no)');
     foreach (TOPICS as $id => [$name, $a, $b]) $st->execute([$id, $name, $a, $b]);
 
-    $qs = json_decode((string)file_get_contents(__DIR__ . '/lib/data/questions.json'), true, 512, JSON_THROW_ON_ERROR);
+    $qs = json_decode((string)file_get_contents(__DIR__ . '/includes/data/questions.json'), true, 512, JSON_THROW_ON_ERROR);
     $st = $pdo->prepare('INSERT INTO questions (id, catalog, topic_id, text, answer_a, answer_b, answer_c, answer_d)
         VALUES (?,?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE catalog=VALUES(catalog), topic_id=VALUES(topic_id), text=VALUES(text),
