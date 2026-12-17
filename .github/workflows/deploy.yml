@@ -21,8 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # wie die Produktivumgebung (laut migrate.php im Deploy-Log)
           - php: '8.2'
-            db: mariadb:10.6
+            db: mariadb:10.11
             health: healthcheck.sh --connect --innodb_initialized
             browser: false
           - php: '8.3'

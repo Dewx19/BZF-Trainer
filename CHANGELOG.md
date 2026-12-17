@@ -19,7 +19,7 @@ Umsetzung des Re-Audits vom 17.12.2026 (P1 und P2).
 - CSRF-Fehler der API als JSON; Browser holt einen frischen Token und wiederholt einmal
 
 ### Tests und CI
-- Browser-Tests mit Playwright (NEW-11), Upgrade-Test von Version 1.0, Testmatrix PHP 8.2/8.3/8.4 mit MariaDB 10.6/11.8 und MySQL 8.4, PHP-Version fest gesetzt (NEW-12)
+- Browser-Tests mit Playwright (NEW-11), Upgrade-Test von Version 1.0, Testmatrix PHP 8.2/8.3/8.4 mit MariaDB 10.11 (wie produktiv)/11.8 und MySQL 8.4, PHP-Version fest gesetzt (NEW-12)
 - Fragenkatalog einmalig vollständig gegen das BNetzA-PDF abgeglichen
 - `actions/checkout@v5`
 

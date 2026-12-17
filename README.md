@@ -82,7 +82,7 @@ Neue Migrationen als `site/includes/migrations/004_….sql` ablegen; sie werden 
 - **`tests/browser_test.py`** (Playwright): Offline-Antworten aus zwei Tabs, Browser-Neustart, Reset auf anderem Gerät, Schließen während der Prüfungsabgabe, Prüfungssimulation mit Timer und automatischer Abgabe.
 - **`tests/upgrade_test.sh`**: Datenbank aus Version 1.0 mit Daten aktualisieren; mittendrin abgebrochene Migration wiederholen.
 
-Die CI testet drei Kombinationen: PHP 8.2 + MariaDB 10.6, PHP 8.3 + MySQL 8.4, PHP 8.4 + MariaDB 11.8 (inkl. Browser-Tests). Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.
+Die CI testet drei Kombinationen: PHP 8.2 + MariaDB 10.11 (wie der Webspace am 17.12.2026), PHP 8.3 + MySQL 8.4, PHP 8.4 + MariaDB 11.8 (inkl. Browser-Tests). Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.
 
 Der Fragenkatalog wurde am 17.12.2026 einmalig vollständig gegen das PDF der Bundesnetzagentur abgeglichen: alle 261 Fragen und 1.044 Antworten stimmen wörtlich überein, Antwort A ist jeweils die erste im Original.
 
