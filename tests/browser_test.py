@@ -109,6 +109,23 @@ async def main():
         await t3.fill('#search', '#1'); await t3.wait_for_timeout(200)
         ok(await t3.locator('#list .kq').count() == 1, 'Suche „#1“ findet genau Frage 1')
 
+        print('\nKompletter Durchlauf und gemerkte Auswahl')
+        await t3.click('#nav button[data-v=ueben]')
+        await t3.select_option('#filtU', 'run')
+        ok((await t3.inner_text('#planU')).startswith('Durchlauf: 1 von 261'), 'Durchlauf startet bei 1 von 261')
+        shown = []
+        for _ in range(3):
+            shown.append(await t3.inner_text('#cardU .nr')); await answer_first(t3, 1)
+        cur = await t3.inner_text('#cardU .nr')
+        await t3.reload(); await t3.wait_for_selector('#cardU .opt')
+        ok(await t3.input_value('#filtU') == 'run', 'gewählter Modus bleibt nach Neuladen erhalten')
+        ok((await t3.inner_text('#planU')).startswith('Durchlauf: 4 von 261') and await t3.inner_text('#cardU .nr') == cur,
+           'Durchlauf setzt nach Neuladen an derselben Frage fort')
+        ok(len(set(shown + [cur])) == 4, 'keine Frage doppelt im Durchlauf')
+        await t3.select_option('#filtU', 'plan')
+        await t3.click('#nav button[data-v=karten]')
+        ok(await t3.locator('#filtK option').count() == 4, 'Karteikarten mit eigener Modus-Auswahl')
+
         print('\nPrüfung: Neuladen während der Abgabe')
         exams_before = len((await t3.evaluate("fetch('api.php?a=exams').then(r => r.json())"))['exams'])
         await t3.click('#nav button[data-v=pruefung]'); await t3.click('#pgo')

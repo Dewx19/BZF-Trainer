@@ -146,34 +146,39 @@ async function rec(n, k, mode) {
 // Antworten aus anderen Tabs sofort anzeigen
 if (bc) bc.onmessage = m => { const d = m.data; if (d?.uid === UID && d.t === 'answer' && d.pv === PV) applyLocal(d.n, d.k); };
 
-// ---------- Auswahl ----------
+// ---------- Auswahl (Logik in select.js) ----------
+const S = window.BzfSelect;
 const inTopic = (q, tid) => tid < 0 || q.t === tid;
-const pool = (tid, f) => Q.filter(q => inTopic(q, tid) && (f === 'weak' ? box(q.n) < 3 : f === 'wrong' ? P[q.n]?.w : true));
+const topicNs = tid => Q.filter(q => inTopic(q, tid)).map(q => q.n);
+const ST = { box, seen: n => !!P[n], wrong: n => !!P[n]?.w, due: n => isDue(n) };
+
+// Zuletzt gezeigte Fragen (gemeinsam für Üben und Karteikarten) – bleiben über Neuladen erhalten
+const rKey = () => 'bzf-recent-' + UID;
 let recent = [];
-const remember = (q, size) => { recent.push(q.n); if (recent.length > Math.min(8, size - 1)) recent.shift(); return q; };
-function pick(list) {
-  if (!list.length) return null;
-  const c = list.filter(q => !recent.includes(q.n)), src = c.length ? c : list;
-  const min = Math.min(...src.map(q => box(q.n)));
-  const cand = src.filter(q => box(q.n) <= min + 1);
-  return remember(cand[Math.random() * cand.length | 0], list.length);
+const remember = n => { recent.push(n); recent = recent.slice(-2 * S.COOLDOWN); store.set(rKey(), recent); return n; };
+
+// Gewählter Themenbereich und Modus je Ansicht werden gemerkt
+const pKey = () => 'bzf-prefs-' + UID;
+const savePrefs = () => store.set(pKey(), { topicU: $('topicU').value, filtU: $('filtU').value, topicK: $('topicK').value, filtK: $('filtK').value });
+
+// Kompletter Durchlauf: jede Frage des Bereichs genau einmal in zufälliger Reihenfolge, Stand wird gespeichert
+const runKey = tid => `bzf-run-${UID}-${tid}`;
+function getRun(tid, restart) {
+  const ns = topicNs(tid);
+  let run = restart ? null : store.get(runKey(tid));
+  if (!run || !Array.isArray(run.order) || run.order.length !== ns.length || !run.order.every(n => byN[n])) {
+    run = { order: S.shuffle(ns, Math.random), i: 0 };
+    store.set(runKey(tid), run);
+  }
+  return run;
 }
-/** Lernplan: zuerst fällige Wiederholungen (niedrige Stufe, längst fällig zuerst), dann neue Fragen. */
+
+/** Lernplan-Infos für die Anzeige: Anzahl fälliger und neuer Fragen, nächster Termin. */
 function planOf(tid) {
-  const qs = Q.filter(q => inTopic(q, tid));
-  const due = qs.filter(q => isDue(q.n)).sort((x, y) => box(x.n) - box(y.n) || (P[x.n].d || 0) - (P[y.n].d || 0));
-  const fresh = qs.filter(q => !P[q.n]);
-  const next = Math.min(...qs.filter(q => P[q.n] && !isDue(q.n)).map(q => P[q.n].d));
-  return { due, fresh, next: isFinite(next) ? next : null };
-}
-function pickPlan(plan) {
-  const size = plan.due.length + plan.fresh.length;
-  const fromDue = plan.due.filter(q => !recent.includes(q.n)).slice(0, 5);
-  if (fromDue.length) return remember(fromDue[Math.random() * fromDue.length | 0], size);
-  const fromNew = plan.fresh.filter(q => !recent.includes(q.n));
-  if (fromNew.length) return remember(fromNew[Math.random() * fromNew.length | 0], size);
-  if (plan.due.length) return remember(plan.due[0], size); // nur noch kürzlich gezeigte fällige Fragen übrig
-  return null;
+  const ns = topicNs(tid);
+  const due = ns.filter(n => ST.seen(n) && ST.due(n)), neu = ns.filter(n => !ST.seen(n));
+  const next = Math.min(...ns.filter(n => ST.seen(n) && !ST.due(n)).map(n => P[n].d));
+  return { due, neu, next: isFinite(next) ? next : null };
 }
 const when = ts => {
   const d = new Date((ts - OFFSET) * 1000), today = new Date(), mins = Math.round((ts - nowS()) / 60);
@@ -183,28 +188,50 @@ const when = ts => {
 };
 const qHead = (q, extra = '') => `<div class="meta"><span><span class="nr">Frage ${q.n}</span> · ${esc(topicName(q))}</span>${extra}</div><p class="q">${esc(q.q)}</p>${SYM[q.n] || ''}`;
 const dots = n => `<span class="dots" title="Lernstufe ${box(n)} von 5${box(n) >= 3 ? ' – sicher' : ''}">${[0, 1, 2, 3, 4].map(i => `<i class="${box(n) > i ? 'on' : ''}${i === 2 ? ' sure' : ''}"></i>`).join('')}</span>`;
+const MODE_INFO = {
+  adaptive: 'Alle Fragen möglich, unsichere häufiger (Stufe 0 sechsmal so oft wie Stufe 5)',
+  random: 'Alle Fragen gleich wahrscheinlich',
+  weak: n => `${n} Fragen auf Stufe 0–2`,
+  wrong: n => `${n} zuletzt falsch beantwortete Fragen`,
+};
 
 // ---------- Üben ----------
 let U = null;
+function emptyU(title, text, btn) {
+  $('cardU').innerHTML = `<p class="q">${title}</p><p>${text}</p>${btn ? `<div class="foot"><span></span>${btn}</div>` : ''}`;
+  U = null;
+}
 function nextU() {
-  const tid = +$('topicU').value, f = $('filtU').value;
-  let q, size;
+  const tid = +$('topicU').value, f = $('filtU').value, ns = topicNs(tid);
+  let n = null, info = '';
   if (f === 'plan') {
     const plan = planOf(tid);
-    size = plan.due.length + plan.fresh.length;
-    $('planU').textContent = `Fällig: ${plan.due.length} · Neu: ${plan.fresh.length}`;
-    q = pickPlan(plan);
-    if (!q) {
-      $('cardU').innerHTML = `<p class="q">Für jetzt ist alles wiederholt.</p><p>${plan.next ? `Die nächste Wiederholung ist ${esc(when(plan.next))} fällig.` : 'In diesem Bereich gibt es nichts mehr zu tun.'} Vorzeitiges Üben ist möglich, hebt die Stufen aber nicht an.</p>
-        <div class="foot"><span></span><button class="btn alt" id="freeU">Frei weiter üben</button></div>`;
-      U = null; return;
+    info = `Fällig: ${plan.due.length} · Neu: ${plan.neu.length}`;
+    n = S.next('plan', ns, ST, recent);
+    if (n == null) {
+      $('planU').textContent = info;
+      return emptyU('Für jetzt ist alles wiederholt.',
+        `${plan.next ? `Die nächste Wiederholung ist ${esc(when(plan.next))} fällig.` : 'In diesem Bereich gibt es nichts mehr zu tun.'} Vorzeitiges Üben ist möglich, hebt die Stufen aber nicht an.`,
+        '<button class="btn alt" id="freeU">Adaptiv weiter üben</button>');
     }
+  } else if (f === 'run') {
+    const run = getRun(tid);
+    info = `Durchlauf: ${Math.min(run.i + 1, run.order.length)} von ${run.order.length}`;
+    if (run.i >= run.order.length) {
+      $('planU').textContent = `Durchlauf: ${run.order.length} von ${run.order.length}`;
+      return emptyU('Durchlauf abgeschlossen.', `Du hast alle ${run.order.length} Fragen dieses Bereichs einmal gesehen.`,
+        '<button class="btn" id="runAgain">Neuen Durchlauf starten</button>');
+    }
+    n = run.order[run.i];
   } else {
-    $('planU').textContent = '';
-    const list = pool(tid, f); size = list.length; q = pick(list);
-    if (!q) { $('cardU').innerHTML = '<p class="q">Keine Fragen in dieser Auswahl.</p><p>Wähle „Alle Fragen dieses Bereichs“ oder einen anderen Themenbereich.</p>'; U = null; return; }
+    n = S.next(f, ns, ST, recent);
+    const cnt = f === 'weak' ? ns.filter(x => box(x) < 3).length : f === 'wrong' ? ns.filter(ST.wrong).length : ns.length;
+    info = typeof MODE_INFO[f] === 'function' ? MODE_INFO[f](cnt) : MODE_INFO[f] || '';
+    if (n == null) return emptyU('Keine Fragen in dieser Auswahl.', f === 'wrong' ? 'Gerade gibt es keine zuletzt falsch beantworteten Fragen.' : 'Wähle einen anderen Modus oder Themenbereich.');
   }
-  U = { q, order: shuffle([0, 1, 2, 3]), done: false, left: size };
+  $('planU').textContent = info;
+  if (f !== 'run') remember(n);
+  U = { q: byN[n], order: shuffle([0, 1, 2, 3]), done: false, mode: f, tid };
   drawU();
 }
 function drawU() {
@@ -213,21 +240,32 @@ function drawU() {
     let c = ''; if (done) { if (k === 0) c = 'ok'; else if (k === choice) c = 'bad'; }
     return `<button class="opt ${c}" data-k="${k}" ${done ? 'disabled' : ''}><b>${i + 1}</b><span>${esc(q.a[k])}</span></button>`;
   }).join('')}</div>
-  <div class="foot"><span class="msg ${done ? (choice === 0 ? 'ok' : 'bad') : ''}">${done ? (choice === 0 ? 'Richtig.' : 'Leider falsch – die grün markierte Antwort ist richtig.') : ''}</span><span class="hint">${done && choice === 0 && P[q.n]?.d > nowS() + 1 ? 'Nächste Wiederholung ' + esc(when(P[q.n].d)) : U.left + ' Fragen in der Auswahl'}</span><button class="btn" id="nxU" ${done ? '' : 'disabled'}>Weiter</button></div>`;
+  <div class="foot"><span class="msg ${done ? (choice === 0 ? 'ok' : 'bad') : ''}">${done ? (choice === 0 ? 'Richtig.' : 'Leider falsch – die grün markierte Antwort ist richtig.') : ''}</span><span class="hint">${done && P[q.n]?.d > nowS() + 1 ? 'Nächste Wiederholung ' + esc(when(P[q.n].d)) : ''}</span><button class="btn" id="nxU" ${done ? '' : 'disabled'}>Weiter</button></div>`;
   if (done) $('nxU').focus();
 }
-const answerU = k => { U.choice = k; U.done = true; rec(U.q.n, k, 'practice'); drawU(); };
+const answerU = k => {
+  U.choice = k; U.done = true;
+  if (U.mode === 'run') { const run = getRun(U.tid); if (run.order[run.i] === U.q.n) { run.i++; store.set(runKey(U.tid), run); } }
+  rec(U.q.n, k, 'practice'); drawU();
+};
 $('cardU').addEventListener('click', e => {
   const b = e.target.closest('.opt');
   if (b && U && !U.done) return answerU(+b.dataset.k);
   if (e.target.id === 'nxU') nextU();
-  if (e.target.id === 'freeU') { $('filtU').value = 'all'; nextU(); }
+  if (e.target.id === 'freeU') { $('filtU').value = 'adaptive'; savePrefs(); nextU(); }
+  if (e.target.id === 'runAgain') { getRun(+$('topicU').value, true); nextU(); }
 });
-$('topicU').onchange = $('filtU').onchange = () => { recent = []; nextU(); };
+$('topicU').onchange = $('filtU').onchange = () => { savePrefs(); nextU(); };
 
 // ---------- Karteikarten ----------
 let K = null;
-function nextK() { const q = pick(pool(+$('topicK').value, 'all')); K = { q, open: false }; drawK(); }
+function nextK() {
+  const tid = +$('topicK').value, f = $('filtK').value, ns = topicNs(tid);
+  const n = S.next(f, ns, ST, recent);
+  if (n == null) { $('cardK').innerHTML = '<p class="q">Keine Fragen in dieser Auswahl.</p><p>Wähle einen anderen Modus oder Themenbereich.</p>'; K = null; return; }
+  remember(n);
+  K = { q: byN[n], open: false }; drawK();
+}
 function drawK() {
   const { q, open } = K;
   $('cardK').innerHTML = qHead(q, dots(q.n)) + (open ? `<div class="ans">${esc(q.a[0])}</div>` : '') +
@@ -239,7 +277,7 @@ $('cardK').addEventListener('click', e => {
   if (e.target.id === 'ko') { K.open = true; drawK(); $('ky').focus(); }
   if (e.target.id === 'ky' || e.target.id === 'kn') rateK(e.target.id === 'ky');
 });
-$('topicK').onchange = () => { recent = []; nextK(); };
+$('topicK').onchange = $('filtK').onchange = () => { savePrefs(); nextK(); };
 
 // ---------- Prüfung ----------
 // Zustände: running → submitting → done | failed (failed → submitting bei erneutem Versuch)
@@ -531,6 +569,10 @@ document.addEventListener('keydown', e => {
 
   const opts = `<option value="-1">Alle Themenbereiche (${Q.length})</option>` + T.map(t => `<option value="${t.id}">${esc(t.name)} (${Q.filter(q => q.t === t.id).length})</option>`).join('');
   for (const id of ['topicU', 'topicK', 'topicC']) $(id).innerHTML = opts;
+  recent = (store.get(rKey()) || []).filter(n => byN[n]);
+  const prefs = store.get(pKey()) || {};
+  for (const id of ['topicU', 'filtU', 'topicK', 'filtK'])
+    if (prefs[id] != null && [...$(id).options].some(o => o.value === prefs[id])) $(id).value = prefs[id];
   nextU();
 
   // Laufende, abgebrochene oder nicht gespeicherte Prüfung fortsetzen

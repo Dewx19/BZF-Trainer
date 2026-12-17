@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4 – 17.12.2026
+
+NEW-13 – Zu restriktive Fragenauswahl im Lernmodus.
+
+### Behoben
+- Die Auswahl ließ nur Fragen der niedrigsten und der nächsthöheren Stufe zu (`box <= min + 1`); im Audit-Beispiel waren dadurch nur 35 von 261 Fragen erreichbar – auch bei „Alle Fragen dieses Bereichs“, „Nur unsichere“, Fehlertraining und Karteikarten
+- Lernplan wählte nur unter den fünf am längsten fälligen Fragen und zeigte keine neuen Fragen, solange etwas fällig war
+- Wiederholungsschutz von 8 auf 20 Fragen erhöht und über Neuladen erhalten
+
+### Neu
+- Auswahl als eigenes, getestetes Modul `assets/select.js`
+- Modi: Lernplan, Adaptiv (Gewicht 6 − Stufe), Zufällig, Kompletter Durchlauf (jede Frage einmal, Fortschritt gespeichert), Nur unsichere, Fehlertraining; Karteikarten mit eigener Modus-Auswahl
+- Gewählter Modus und Themenbereich werden gemerkt
+- 18 Auswahl-Tests (Node) in der CI, 5 neue Browser-Tests
+
+
 ## 1.3 – 17.12.2026
 
 Re-Audit P3.

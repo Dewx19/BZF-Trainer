@@ -7,8 +7,15 @@ Erstellt von **Patrick Brandt**. Live: https://gabriel19.de/BZF-Trainer/
 ## Funktionen
 
 - **Login** mit Benutzerverwaltung (kein offenes Registrieren – Konten legt ein Administrator an, Startpasswort muss beim ersten Login geändert werden)
-- **Üben nach Lernplan** (Spaced Repetition): zuerst fällige Wiederholungen, dann neue Fragen. Richtig zur fälligen Zeit → eine Stufe höher, nächste Wiederholung nach 10 Minuten, 1, 3, 7 bzw. 14 Tagen; ab Stufe 3 gilt eine Frage als sicher. Falsch → Stufe 0, sofort wieder fällig. Vorzeitiges Wiederholen ist möglich, hebt die Stufe aber nicht an. Daneben freies Üben, nur unsichere oder nur zuletzt falsche Fragen.
-- **Karteikarten** zum Selbstabfragen (in der Statistik getrennt als Modus `cards` gespeichert)
+- **Üben** in sechs Modi:
+  - **Lernplan** (Standard, Spaced Repetition): fällige Wiederholungen, gewichtet nach Stufe; neue Fragen mischen sich ein (im Mittel jede vierte), auch wenn viele Fragen fällig sind
+  - **Adaptiv**: alle Fragen möglich, Gewicht 6 − Stufe (Stufe 0 sechsmal so oft wie Stufe 5)
+  - **Zufällig**: alle Fragen gleich wahrscheinlich
+  - **Kompletter Durchlauf**: jede Frage des Bereichs genau einmal in zufälliger Reihenfolge, Stand bleibt über Neuladen erhalten
+  - **Nur unsichere** (Stufe 0–2, gewichtet) und **Fehlertraining** (zuletzt falsch)
+  - Die letzten 20 gezeigten Fragen werden nicht wiederholt (bleibt über Neuladen erhalten); Modus und Themenbereich werden gemerkt
+- **Spaced Repetition: Richtig zur fälligen Zeit → eine Stufe höher, nächste Wiederholung nach 10 Minuten, 1, 3, 7 bzw. 14 Tagen; ab Stufe 3 gilt eine Frage als sicher. Falsch → Stufe 0, sofort wieder fällig. Vorzeitiges Wiederholen ist möglich, hebt die Stufe aber nicht an. Daneben freies Üben, nur unsichere oder nur zuletzt falsche Fragen.
+- **Karteikarten** zum Selbstabfragen, mit Modus Adaptiv, Zufällig, Unsichere oder Fehlertraining (in der Statistik getrennt als `cards` gespeichert)
 - **Prüfungssimulation**: 100 zufällige Fragen, 60 Minuten, bestanden ab 75 richtigen Antworten, unbeantwortet = falsch, Fragenübersicht mit Markierungen, automatische Abgabe bei Zeitablauf, läuft nach Neuladen weiter
 - **Freier Test** mit 20–261 Fragen ohne Zeitlimit
 - **Lernstand**: Prüfungsbereitschaft (Faustregel: ≥ 90 % der Fragen sicher, ≤ 5 offene Fehler, letzte 3 Simulationen bestanden mit Ø ≥ 85 %), Vorschau der Wiederholungen für 7 Tage, Trefferquote getrennt nach Üben, Prüfungen und Karteikarten, häufigste Fehler, Fortschritt je Themenbereich, Prüfungsverlauf
@@ -29,7 +36,7 @@ Das Prüfungsformat (100 Fragen / 60 Minuten / 75 richtig) entspricht verbreitet
 site/                     ← wird auf den Webspace hochgeladen (= Document Root der App)
   index.php               Weiterleitung zu Login oder Trainer
   login.php / logout.php
-  app.php                 Trainer-Oberfläche (assets/app.js, assets/queue.js)
+  app.php                 Trainer-Oberfläche (assets/app.js, queue.js, select.js)
   api.php                 JSON-API (Fragen, Antworten, Prüfungen)
   account.php             Passwort, Anzeigename, andere Geräte abmelden, Lernstand zurücksetzen
   admin.php               Benutzerverwaltung (nur Admins)
@@ -43,7 +50,8 @@ site/                     ← wird auf den Webspace hochgeladen (= Document Root
     data/questions.json   Fragenkatalog 2024
 tests/
   run.php                 Funktionstests gegen die API (77 Prüfungen)
-  browser_test.py         Browser-Tests mit Playwright (Offline, mehrere Tabs, Neuladen, Prüfung)
+  browser_test.py         Browser-Tests mit Playwright (Offline, mehrere Tabs, Neuladen, Prüfung, Durchlauf)
+  select_test.js          Tests der Fragenauswahl mit Node (Verteilung, Wiederholungsschutz, Lernplan, Durchlauf)
   upgrade_test.sh         Upgrade einer Datenbank aus Version 1.0, abgebrochene Migration
   catalog.sha256          Prüfsumme des geprüften Fragenkatalogs
 ```
@@ -80,6 +88,7 @@ Neue Migrationen als `site/includes/migrations/005_….sql` ablegen; sie werden 
 
 - **`tests/run.php`** (ohne Bibliotheken): Fragenkatalog (Vollständigkeit, Stichproben, Prüfsumme), Migration, Sicherheits-Header, Login und Passwortwechsel, CSRF, Lernstand und Idempotenz, Teilfehler im Stapel, Lernstand-Reset mit veralteten Antworten, Prüfungsvalidierung und Bestehensgrenze, doppelte Abgabe, Rechte, Session-Invalidierung (auch nach Sperren/Entsperren), Login-Sperre.
 - **`tests/browser_test.py`** (Playwright): Offline-Antworten aus zwei Tabs, Browser-Neustart, Reset auf anderem Gerät, Schließen während der Prüfungsabgabe, Prüfungssimulation mit Timer und automatischer Abgabe.
+- **`tests/select_test.js`** (Node, ohne Bibliotheken, fester Zufalls-Startwert): alle 261 Fragen erreichbar, Anteile je Stufe wie berechnet, Gleichverteilung im Zufallsmodus, keine Wiederholung innerhalb von 20 Fragen, Lernplan mischt neue Fragen ein, Durchlauf ohne Doppelte.
 - **`tests/upgrade_test.sh`**: Datenbank aus Version 1.0 mit Daten aktualisieren; mittendrin abgebrochene Migration wiederholen.
 
 Die CI testet drei Kombinationen: PHP 8.4 + MariaDB 10.11 (wie der Webspace, inkl. Browser-Tests), PHP 8.3 + MySQL 8.4, PHP 8.5 + MariaDB 11.8. Die Migration gibt die Versionen der Produktivumgebung im Deploy-Log aus (`env`), damit die Matrix passend gehalten werden kann.

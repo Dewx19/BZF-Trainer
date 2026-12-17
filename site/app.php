@@ -26,10 +26,12 @@ page_head('BZF Prüfungstrainer', $user);
     <div class="bar">
       <select id="topicU" aria-label="Themenbereich"></select>
       <select id="filtU" aria-label="Auswahl">
-        <option value="plan">Lernplan: fällige und neue Fragen</option>
-        <option value="all">Alle Fragen dieses Bereichs</option>
-        <option value="weak">Nur noch nicht sichere</option>
-        <option value="wrong">Nur zuletzt falsch beantwortete</option>
+        <option value="plan">Lernplan: fällige Wiederholungen und neue Fragen</option>
+        <option value="adaptive">Adaptiv: alle Fragen, unsichere häufiger</option>
+        <option value="random">Zufällig: alle Fragen gleich oft</option>
+        <option value="run">Kompletter Durchlauf: jede Frage einmal</option>
+        <option value="weak">Nur unsichere Fragen (Stufe 0–2)</option>
+        <option value="wrong">Fehlertraining: zuletzt falsch beantwortet</option>
       </select>
     </div>
     <p class="plan" id="planU" aria-live="polite"></p>
@@ -38,7 +40,13 @@ page_head('BZF Prüfungstrainer', $user);
   </section>
 
   <section id="v-karten" class="hide">
-    <div class="bar"><select id="topicK" aria-label="Themenbereich"></select></div>
+    <div class="bar"><select id="topicK" aria-label="Themenbereich"></select>
+      <select id="filtK" aria-label="Auswahl">
+        <option value="adaptive">Adaptiv: alle Fragen, unsichere häufiger</option>
+        <option value="random">Zufällig: alle Fragen gleich oft</option>
+        <option value="weak">Nur unsichere Fragen (Stufe 0–2)</option>
+        <option value="wrong">Fehlertraining: zuletzt falsch beantwortet</option>
+      </select></div>
     <div class="card" id="cardK"></div>
     <p class="hint">Erst selbst überlegen, dann aufdecken. Leertaste = aufdecken, J = gewusst, N = nicht gewusst.</p>
   </section>
@@ -70,5 +78,6 @@ page_head('BZF Prüfungstrainer', $user);
   </section>
 </main>
 <script src="assets/queue.js?v=4"></script>
-<script src="assets/app.js?v=4"></script>
+<script src="assets/select.js?v=5"></script>
+<script src="assets/app.js?v=5"></script>
 <?php page_foot();
